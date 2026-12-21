@@ -41,4 +41,4 @@ pnpm dev
 | `cargo clippy --workspace --all-targets --locked -- -D warnings` | 检查所有 Rust 目标 |
 | `cargo test --workspace --locked` | 编译并运行测试入口，目前没有业务测试用例 |
 
-[GitHub Actions](.github/workflows/ci.yml) 在推送和拉取请求时分别检查并构建 Windows、macOS 和 Linux 版本。
+[GitHub Actions](.github/workflows/ci.yml) 仅在推送到 `main` 时检查并构建 Windows、macOS 和 Linux 版本。创建或更新拉取请求不会触发构建，合并到 `main` 后会触发。
