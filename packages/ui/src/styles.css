@@ -1,0 +1,30 @@
+body {
+  margin: 0;
+}
+
+.xv-shell {
+  min-height: 100vh;
+  display: grid;
+  background: #f7f9f8;
+  color: #142d2b;
+  font-family: system-ui, sans-serif;
+}
+
+.xv-placeholder {
+  place-self: center;
+  padding: 24px;
+  text-align: center;
+}
+
+.xv-placeholder h1 {
+  margin: 12px 0 6px;
+  font-size: 1.75rem;
+  letter-spacing: -0.035em;
+}
+
+.xv-placeholder p {
+  margin: 0;
+  color: #536562;
+  font-size: 0.875rem;
+  line-height: 1.6;
+}

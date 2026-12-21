@@ -1,0 +1,15 @@
+{
+  "name": "xianvault",
+  "private": true,
+  "packageManager": "pnpm@12.29.0",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "dev": "pnpm --filter @xianvault/desktop tauri dev",
+    "build": "pnpm --filter @xianvault/desktop tauri build --no-bundle -- --locked",
+    "dev:web": "pnpm --filter @xianvault/desktop dev",
+    "build:web": "pnpm --filter @xianvault/desktop build",
+    "typecheck": "pnpm -r typecheck"
+  }
+}

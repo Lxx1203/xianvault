@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main",
+  "description": "主窗口仅展示静态界面，暂不授予任何命令权限。",
+  "windows": ["main"],
+  "permissions": []
+}

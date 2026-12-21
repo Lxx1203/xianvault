@@ -1,0 +1,17 @@
+# pnpm, Vite and TypeScript
+node_modules/
+.pnpm-store/
+dist/
+*.tsbuildinfo
+
+# Cargo and Tauri
+/target/
+/apps/desktop/src-tauri/gen/
+
+# Local files
+/dev_markdown/
+.DS_Store
+*.log
+.env
+.env.*
+!.env.example
