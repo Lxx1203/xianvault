@@ -9,7 +9,6 @@ dist/
 /apps/desktop/src-tauri/gen/
 
 # Local files
-/dev_markdown/
 .DS_Store
 *.log
 .env
