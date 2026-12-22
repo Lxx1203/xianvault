@@ -1,8 +1,8 @@
 # XianVault
 
-桌面密码管理器的初始工程，采用 Tauri 2、Rust、React 和 TypeScript。启动后仅显示一个静态主窗口。当前没有密码库、凭据存储或加密功能，不能用于保管密码。
+XianVault 是基于 Tauri 2、Rust、React 和 TypeScript 的本地桌面密码管理器。第一阶段支持离线创建和解锁密码库、管理登录信息、生成密码、搜索和复制，以及加密备份与恢复。无需注册。
 
-[开发记录（DEV.md）](DEV.md) 按日期汇总已完成的功能、工程变更和各平台的验证情况。
+当前为开发版，尚未经过独立安全审计。建议先用虚构账号验证保存、重启与恢复。详见[开发规划](dev_markdown/2026_12_21桌面密码管理器开发规划.md)和[开发记录](DEV.md)。
 
 ## 本地启动
 
@@ -15,30 +15,56 @@ pnpm install --frozen-lockfile
 pnpm dev
 ```
 
-`pnpm dev` 会启动 Vite 和 Tauri。仅预览前端时可单独运行 `pnpm dev:web`，访问 <http://localhost:1420>。这两个命令共用端口，请勿同时运行。
+`pnpm dev` 会启动 Vite 和 Tauri。仅预览前端时可单独运行 `pnpm dev:web`，访问 <http://localhost:1420>。网页预览无法访问密码库。两个命令共用端口，请勿同时运行。
 
-## 工作区
+## 使用本地密码库
 
-| 目录 | 当前内容 |
+1. 选择至少 10 个字符的主密码，输入两次并创建密码库。**主密码无法找回**，单独持有备份也无法恢复。
+2. 点击「新建」，填写标题和密码，按需添加网址、用户名、分类、标签和备注。同一网站可保存多个账号。编辑时将密码留空可保留原密码。
+3. 按网站、账号、分类或标签搜索，用方向键选择条目。密码默认隐藏，主动显示后会在 30 秒后或窗口失焦时隐藏。
+4. 在「设置」中切换浅色或深色主题、修改主密码、调整空闲锁定和剪贴板计时。默认空闲 5 分钟自动锁定，默认复制后 30 秒尝试清理剪贴板。锁定会丢弃未保存的编辑。
+
+| 主窗口操作 | macOS | Windows / Linux |
+| --- | --- | --- |
+| 搜索 | ⌘ K 或 ⌘ F | Ctrl + K 或 Ctrl + F |
+| 新建 | ⌘ N | Ctrl + N |
+| 复制当前条目的密码 | ⌘ C | Ctrl + C |
+| 锁定 | ⌘ L | Ctrl + L |
+
+选中文本时保留系统复制行为。使用应用的复制按钮或密码复制快捷键时，Rust 直接写入系统剪贴板。定时清理、锁定或正常退出前会核对剪贴板内容，系统剪贴板历史仍可能保留副本。Linux 只能按文本比对，无法区分再次复制的相同内容。
+
+## 备份与恢复
+
+- 在「设置 → 备份与恢复」中导出新的 `.xvbackup` 文件。已有文件不会被覆盖，请选择新文件名。
+- 将备份复制到目标电脑，从创建页、解锁页或设置中选择恢复，输入**生成备份时的主密码**，再选择文件。应用先验证整个备份和每条记录，成功后才写入新库并切换。原库保留，可在锁定后从下拉列表切回。
+- 修改主密码只重新保护当前库的数据密钥。既有备份不受影响。请妥善保管旧备份，若怀疑凭据已经泄露，应同时更换相关网站的密码。
+
+密码库保存在应用本地数据目录的 `vaults` 子目录。macOS 下为 `~/Library/Application Support/app.xianvault.desktop/vaults`。该目录的 `settings.json` 只记录当前库文件名、主题与计时设置。
+
+## 实现与保护范围
+
+| 目录 | 职责 |
 | --- | --- |
-| `apps/desktop/src` | React 入口，挂载共享窗口组件 |
-| `apps/desktop/src-tauri` | Rust 启动入口、单窗口配置和权限清单，未注册业务命令 |
-| `crates/vault-core` | 预留密码库操作与会话管理 |
-| `crates/crypto`、`crates/storage` | 分别预留密码学库封装和密文存储 |
-| `packages/ui` | 共享窗口组件和样式 |
-| `packages/types`、`packages/utils` | 共享类型与工具的空模块 |
+| `apps/desktop/src` | 建库、解锁、三栏主窗口、编辑及设置 |
+| `apps/desktop/src-tauri` | [主窗口权限](https://v2.tauri.app/security/capabilities/)、[内容安全策略](https://v2.tauri.app/security/csp/)、会话和系统剪贴板 |
+| `crates/vault-core` | 备份格式、恢复校验、条目操作、内存搜索及密码生成 |
+| `crates/crypto` | [Argon2id](https://www.rfc-editor.org/rfc/rfc9106.html#section-4) 派生保护密钥，封装随机数据密钥和 [XChaCha20-Poly1305](https://doc.libsodium.org/secret-key_cryptography/aead/chacha20-poly1305/xchacha20-poly1305_construction) 认证加密 |
+| `crates/storage` | SQLite 密文存储、事务、一致性快照、版本及写入冲突检查 |
+| `packages/ui`、`packages/types` | 共享样式、品牌组件和 TypeScript 类型 |
 
-三个 Rust 库独立参与 Cargo 工作区检查，暂未接入桌面进程。[浏览器扩展](apps/extension/README.md)和[本地助手](crates/native-messaging/README.md)仅预留目录。
+SQLite 保存加密条目、随机标识和受保护的库头。锁定会释放 Rust 侧密钥及条目缓存、清空界面并拒绝旧会话请求。加密主要保护静态数据，无法防止已控制设备的恶意程序读取解锁后的凭据。浏览器扩展、本地助手和同步不在当前版本内。
 
 ## 构建与检查
 
 | 命令 | 用途 |
 | --- | --- |
-| `pnpm build` | 先构建前端，再生成 `target/release/` 下的桌面可执行文件，跳过安装包 |
-| `pnpm build:web` | 仅构建前端到 `apps/desktop/dist/` |
+| `pnpm build` | 构建前端并生成 `target/release/` 下的桌面可执行文件，跳过安装包 |
+| `pnpm --filter @xianvault/desktop tauri build --bundles app -- --locked` | 在 macOS 上生成 `target/release/bundle/macos/XianVault.app` |
+| `pnpm build:web` | 构建前端到 `apps/desktop/dist/` |
 | `pnpm typecheck` | 检查所有 TypeScript 包 |
+| `pnpm test:web` | 模拟 Tauri IPC，检查旧会话响应与复制请求 |
 | `cargo fmt --all --check` | 检查 Rust 格式 |
 | `cargo clippy --workspace --all-targets --locked -- -D warnings` | 检查所有 Rust 目标 |
-| `cargo test --workspace --locked` | 编译并运行测试入口，目前没有业务测试用例 |
+| `cargo test --workspace --locked` | 运行 Rust 单元测试和[第一阶段集成测试](crates/vault-core/tests/lifecycle.rs) |
 
-[GitHub Actions](.github/workflows/ci.yml) 仅在推送到 `main` 时检查并构建 Windows、macOS 和 Linux 版本。创建或更新拉取请求不会触发构建，合并到 `main` 后会触发。
+[GitHub Actions](.github/workflows/ci.yml) 在推送到 `main` 时检查并构建 Windows、macOS 和 Linux 版本。创建或更新拉取请求不会触发构建。

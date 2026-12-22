@@ -1,2 +1,74 @@
-// 预留共享的请求、响应和错误类型。
-export {};
+export type Theme = "light" | "dark";
+
+export interface Preferences {
+  theme: Theme;
+  idleMinutes: number;
+  clipboardSeconds: number;
+}
+
+export interface Summary {
+  id: string;
+  title: string;
+  url: string;
+  username: string;
+  category: string;
+  tags: string[];
+  favorite: boolean;
+}
+
+export interface Detail extends Summary {
+  notes: string;
+}
+
+export interface EntryInput extends Omit<Detail, "id"> {
+  id: string | null;
+  /** Keep the existing password when editing. */
+  password: string | null;
+}
+
+export interface GeneratorOptions {
+  length: number;
+  uppercase: boolean;
+  lowercase: boolean;
+  digits: boolean;
+  symbols: boolean;
+  excludeAmbiguous: boolean;
+}
+
+export interface WorkspaceProps {
+  entries: Summary[];
+  query: string;
+  onQuery: (query: string) => void;
+  matches: Summary[];
+  onDetail: (id: string) => Promise<Detail>;
+  onReveal: (id: string) => Promise<string>;
+  onCopy: (id: string, field: "password" | "username") => Promise<void>;
+  onSave: (input: EntryInput) => Promise<string>;
+  onDelete: (id: string) => Promise<void>;
+  onGenerate: (options: GeneratorOptions) => Promise<string>;
+  onLock: () => void;
+  onSettings: () => void;
+  settingsOpen: boolean;
+  vaultName: string;
+}
+
+export interface AccessProps {
+  vaults: string[];
+  onSwitch: (vaultName: string) => void;
+  vaultName: string | null;
+  theme: Theme;
+  onTheme: (theme: Theme) => void;
+  onCreate: (password: string) => Promise<void>;
+  onUnlock: (password: string) => Promise<void>;
+  onRestore: (password: string) => Promise<boolean>;
+}
+
+export interface SettingsProps {
+  preferences: Preferences;
+  onPreferences: (value: Preferences) => Promise<void>;
+  onChangePassword: (current: string, newPassword: string) => Promise<void>;
+  onBackup: () => Promise<boolean>;
+  onRestore: (password: string) => Promise<boolean>;
+  onClose: () => void;
+  vaultName: string;
+}

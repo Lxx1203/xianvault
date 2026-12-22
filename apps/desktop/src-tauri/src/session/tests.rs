@@ -1,0 +1,128 @@
+//! 以实际 IPC 字段和会话编号验证锁定边界。文件对话框通过临时路径代替。
+use super::*;
+use serde_json::{Value, json};
+use std::fs;
+
+fn send(s: &mut Session, epoch: u32, request: Value, file: Option<&Path>) -> Result<Value, String> {
+    let request = serde_json::from_value(request).unwrap();
+    let response = s.execute(epoch, request, file)?;
+    Ok(serde_json::to_value(response).unwrap())
+}
+
+const MASTER: &str = "test master password";
+
+fn unlock(s: &mut Session) -> u32 {
+    let epoch = s.epoch;
+    let opened = send(
+        s,
+        epoch,
+        json!({"action":"unlock","name":ORIGINAL,"password":MASTER}),
+        None,
+    )
+    .unwrap();
+    assert!(opened["entries"].is_array());
+    s.epoch
+}
+
+fn create(s: &mut Session) -> u32 {
+    let status = s.reset().unwrap();
+    assert!(status.vaults.is_empty());
+    let opened = send(
+        s,
+        status.session,
+        json!({"action":"create","password":MASTER}),
+        None,
+    )
+    .unwrap();
+    assert_eq!(opened["status"]["vaultName"], ORIGINAL);
+    assert_eq!(opened["status"]["preferences"]["idleMinutes"], 5);
+    assert_eq!(opened["status"]["session"], s.epoch);
+    s.epoch
+}
+
+#[test]
+fn expired_and_replaced_sessions_cannot_read_or_change_credentials() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Session::new(Library::new(dir.path().to_owned()).unwrap());
+    let epoch = create(&mut s);
+    let saved = send(&mut s, epoch, json!({"action":"save","input":{
+        "id":null,"title":"示例","url":"https://demo.test","username":"reader",
+        "password":"example credential","notes":"笔记","category":"工作","tags":["demo"],"favorite":true
+    }}), None).unwrap();
+    assert_eq!(saved["entries"][0]["title"], "示例");
+    assert!(!saved.to_string().contains("example credential"));
+    let reveal = json!({"action":"reveal","id":saved["id"]});
+    assert!(send(&mut s, epoch, reveal.clone(), None).unwrap() == "example credential");
+    let locked = s.reset().unwrap();
+    assert!(!locked.vaults.is_empty());
+    assert!(send(&mut s, locked.session, reveal.clone(), None).is_err());
+    let next = unlock(&mut s);
+    for command in [
+        reveal.clone(),
+        json!({"action":"search","query":""}),
+        json!({"action":"detail","id":saved["id"]}),
+        json!({"action":"copy","field":"password","id":saved["id"]}),
+        json!({"action":"delete","id":saved["id"]}),
+    ] {
+        assert_eq!(
+            send(&mut s, epoch, command, None).unwrap_err(),
+            "会话已切换"
+        );
+    }
+    assert!(send(&mut s, next, reveal.clone(), None).is_ok());
+    s.last_activity.clock -= Duration::from_secs(300);
+    // 用户刚唤醒机器时产生的事件不能让已过期会话续期。
+    assert_eq!(
+        send(&mut s, next, json!({"action":"activity"}), None).unwrap_err(),
+        EXPIRED
+    );
+    assert!(s.active.is_none());
+    let next = unlock(&mut s);
+    s.last_activity.wall -= Duration::from_secs(300);
+    assert_eq!(s.tick(), Some(next));
+    assert!(s.tick().is_none());
+    assert!(send(&mut s, next, reveal, None).is_err());
+}
+
+#[test]
+fn restoring_cannot_replace_original_or_reopen_a_locked_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let backup = dir.path().join("demo.xvbackup");
+    let restore = json!({"action":"restore","password":MASTER});
+    let mut s = Session::new(Library::new(dir.path().to_owned()).unwrap());
+    let epoch = create(&mut s);
+    send(&mut s, epoch, json!({"action":"backup"}), Some(&backup)).unwrap();
+    let original = fs::read(dir.path().join(ORIGINAL)).unwrap();
+    assert_eq!(send(&mut s, epoch, restore.clone(), None).unwrap(), false);
+    let corrupt = dir.path().join("broken.xvbackup");
+    fs::write(&corrupt, b"broken").unwrap();
+    assert!(send(&mut s, epoch, restore.clone(), Some(&corrupt)).is_err());
+    assert!(s.active.is_some());
+    let locked = s.reset().unwrap();
+    assert_eq!(locked.vaults.len(), 1);
+    assert_eq!(
+        send(&mut s, epoch, restore.clone(), Some(&backup)).unwrap_err(),
+        EXPIRED
+    );
+    let restored = send(&mut s, locked.session, restore, Some(&backup)).unwrap();
+    assert_eq!(restored["status"]["vaults"].as_array().unwrap().len(), 2);
+    assert_ne!(restored["status"]["vaultName"], ORIGINAL);
+    assert_eq!(fs::read(dir.path().join(ORIGINAL)).unwrap(), original);
+    s.lock();
+    drop(s);
+    let mut s = Session::new(Library::new(dir.path().to_owned()).unwrap());
+    let status = s.reset().unwrap();
+    assert_eq!(status.vault_name.unwrap(), restored["status"]["vaultName"]);
+    unlock(&mut s);
+}
+
+#[test]
+fn parameters_do_not_grant_filesystem_access() {
+    for request in [
+        json!({"action":"restore","password":MASTER,"path":"/tmp/example"}),
+        json!({"action":"copy","id":"id","field":"notes"}),
+        json!({"action":"configure","preferences":{"idleMinutes":1,"clipboardSeconds":0,"theme":"invalid"}}),
+    ] {
+        assert!(serde_json::from_value::<Request>(request).is_err());
+    }
+}

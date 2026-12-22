@@ -1,0 +1,63 @@
+import { invoke } from "@tauri-apps/api/core";
+import type {
+  Detail, EntryInput, GeneratorOptions, Preferences, Summary,
+} from "@xianvault/types";
+
+export interface Status {
+  session: number;
+  preferences: Preferences;
+  vaults: string[];
+  vaultName: string | null;
+}
+
+export interface Opened {
+  status: Status;
+  entries: Summary[];
+}
+
+interface Commands {
+  create: [{ password: string }, Opened];
+  unlock: [{ name: string; password: string }, Opened];
+  restore: [{ password: string }, Opened | false];
+  configure: [{ preferences: Preferences }, boolean];
+  activity: [object, boolean];
+  changePassword: [{ current: string; password: string }, boolean];
+  backup: [object, boolean];
+  search: [{ query: string }, Summary[]];
+  save: [{ input: EntryInput }, { id: string; entries: Summary[] }];
+  delete: [{ id: string }, Summary[]];
+  detail: [{ id: string }, Detail];
+  reveal: [{ id: string }, string];
+  copy: [{ id: string; field: "username" | "password" }, boolean];
+  generate: [{ options: GeneratorOptions }, string];
+}
+
+export function lock() {
+  return invoke<Status>("lock");
+}
+
+// Every reply belongs to exactly one view, including replies from native dialogs.
+export function client(session: number, current: () => boolean, onExpired: () => void) {
+  return async <K extends keyof Commands>(
+    action: K, args: Commands[K][0],
+  ): Promise<Commands[K][1]> => {
+    if (!current()) throw new Error("会话已结束");
+    try {
+      const response = await invoke<Commands[K][1]>("vault", {
+        session, request: { action, ...args },
+      });
+      if (!current()) throw new Error("会话已结束");
+      return response;
+    } catch (cause) {
+      if (cause === "SESSION_EXPIRED" || !current()) {
+        if (current()) onExpired();
+        throw new Error("密码库已锁定");
+      }
+      // Native business errors use fixed, localized messages. Never display IPC internals.
+      throw new Error(typeof cause === "string" && /^[\u4e00-\u9fff]/.test(cause)
+        ? cause : "操作失败，请重试");
+    }
+  };
+}
+
+export type Client = ReturnType<typeof client>;

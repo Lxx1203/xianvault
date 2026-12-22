@@ -1,1 +1,248 @@
-//! 密文存储层。负责 SQLite 事务、格式迁移和备份快照，不接收明文凭据。
+//! SQLite 只接收受保护的库头、随机记录标识和密文。业务字段的认证由 vault-core 负责。
+
+use rusqlite::{
+    Connection, OpenFlags, Params, TransactionBehavior, config::DbConfig, limits::Limit, params,
+};
+use std::io::ErrorKind;
+use std::path::Path;
+use tempfile::NamedTempFile;
+
+const APPLICATION_ID: i32 = i32::from_be_bytes(*b"XVLT");
+const SCHEMA_VERSION: i32 = 1;
+pub const MAX_HEADER_BYTES: usize = 16 * 1024;
+pub const MAX_RECORDS: usize = 100_000;
+pub const MAX_BLOB_BYTES: usize = 1024 * 1024;
+pub const MAX_TOTAL_BYTES: usize = 64 * 1024 * 1024;
+
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum Error {
+    #[error("无法读写密码库")]
+    Storage,
+    #[error("目标文件已存在")]
+    AlreadyExists,
+    #[error("不支持此密码库版本")]
+    UnsupportedVersion,
+    #[error("密码库发生冲突，请重新打开")]
+    Conflict,
+    #[error("密码库格式无效")]
+    InvalidData,
+    #[error("超出密码库容量限制")]
+    TooLarge,
+    #[error("未找到条目")]
+    MissingRecord,
+}
+
+// 避免向上层传播包含路径、SQL 或数据片段的底层错误。
+impl From<rusqlite::Error> for Error {
+    fn from(error: rusqlite::Error) -> Self {
+        use rusqlite::ErrorCode::*;
+        match error.sqlite_error_code() {
+            Some(DatabaseBusy | DatabaseLocked | ConstraintViolation) => Self::Conflict,
+            Some(DatabaseCorrupt | NotADatabase) => Self::InvalidData,
+            Some(TooBig) => Self::TooLarge,
+            _ => Self::Storage,
+        }
+    }
+}
+
+type Result<T> = std::result::Result<T, Error>;
+
+pub struct Snapshot {
+    pub header: Vec<u8>,
+    pub records: Vec<(String, Vec<u8>)>,
+}
+
+pub struct Store {
+    db: Connection,
+    data_version: i64,
+}
+
+fn connect(path: &Path) -> Result<Connection> {
+    // macOS 的临时目录等可能经由符号链接访问。允许父目录链接，拒绝文件本身的链接。
+    #[cfg(unix)]
+    let path = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+        .canonicalize()
+        .map_err(|_| Error::Storage)?
+        .join(path.file_name().ok_or(Error::Storage)?);
+    let db = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )?;
+    db.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
+    db.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)?;
+    db.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_TRIGGER, false)?;
+    db.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_VIEW, false)?;
+    // 在 SQLite 分配整行内存前限制损坏文件中的异常长度。预留行头及记录标识空间。
+    db.set_limit(Limit::SQLITE_LIMIT_LENGTH, (MAX_BLOB_BYTES + 256) as i32)?;
+    db.execute_batch(
+        "PRAGMA temp_store = MEMORY;
+         PRAGMA synchronous = FULL;
+         PRAGMA secure_delete = ON;",
+    )?;
+    Ok(db)
+}
+
+fn check_size(len: usize, max: usize) -> Result<()> {
+    match len {
+        0 => Err(Error::InvalidData),
+        n if n > max => Err(Error::TooLarge),
+        _ => Ok(()),
+    }
+}
+
+fn check_record(id: &str, blob: &[u8]) -> Result<()> {
+    check_size(id.len(), 64)?;
+    check_size(blob.len(), MAX_BLOB_BYTES)
+}
+
+fn data_version(db: &Connection) -> Result<i64> {
+    Ok(db.query_row("PRAGMA data_version", [], |row| row.get(0))?)
+}
+
+const INSERT: &str = "INSERT INTO records (id, ciphertext) VALUES (?1, ?2)";
+
+impl Store {
+    /// 在同目录临时库中提交完整快照，关闭连接后再发布。目标已存在时绝不替换。
+    pub fn create(path: &Path, snapshot: &Snapshot) -> Result<Self> {
+        check_size(snapshot.header.len(), MAX_HEADER_BYTES)?;
+        if snapshot.records.len() > MAX_RECORDS {
+            return Err(Error::TooLarge);
+        }
+        let temp = NamedTempFile::new_in(path.parent().ok_or(Error::Storage)?)
+            .map_err(|_| Error::Storage)?
+            .into_temp_path();
+        let mut db = connect(&temp)?;
+        let tx = db.transaction()?;
+        tx.pragma_update(None, "application_id", APPLICATION_ID)?;
+        tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        tx.execute_batch(
+            "CREATE TABLE vault (
+                 id INTEGER PRIMARY KEY CHECK(id = 1),
+                 header BLOB NOT NULL
+             ) STRICT;
+             CREATE TABLE records (
+                 id TEXT PRIMARY KEY,
+                 ciphertext BLOB NOT NULL
+             ) STRICT;",
+        )?;
+        tx.execute(
+            "INSERT INTO vault (id, header) VALUES (1, ?1)",
+            [&snapshot.header],
+        )?;
+        {
+            let mut insert = tx.prepare(INSERT)?;
+            let mut bytes = 0;
+            for (id, blob) in &snapshot.records {
+                check_record(id, blob)?;
+                bytes += blob.len();
+                check_size(bytes, MAX_TOTAL_BYTES)?;
+                insert.execute(params![id, blob])?;
+            }
+        }
+        tx.commit()?;
+        db.close().map_err(|_| Error::Storage)?;
+        temp.persist_noclobber(path)
+            .map_err(|e| match e.error.kind() {
+                ErrorKind::AlreadyExists => Error::AlreadyExists,
+                _ => Error::Storage,
+            })?;
+        Self::open(path)
+    }
+
+    pub fn open(path: &Path) -> Result<Self> {
+        let mut db = connect(path)?;
+        let tx = db.transaction()?;
+        let app: i32 = tx.query_row("PRAGMA application_id", [], |row| row.get(0))?;
+        if app != APPLICATION_ID {
+            return Err(Error::InvalidData);
+        }
+        let version: i32 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        if version != SCHEMA_VERSION {
+            return Err(Error::UnsupportedVersion);
+        }
+        let data_version = data_version(&tx)?;
+        tx.commit()?;
+        Ok(Self { db, data_version })
+    }
+
+    /// 在同一读事务中取得库头和记录，防止备份跨越一次主密码修改。
+    pub fn snapshot(&self) -> Result<Snapshot> {
+        let tx = self.db.unchecked_transaction()?;
+        if data_version(&tx)? != self.data_version {
+            return Err(Error::Conflict);
+        }
+        let header: Vec<u8> = tx.query_row("SELECT header FROM vault WHERE id = 1", [], |row| {
+            row.get(0)
+        })?;
+        check_size(header.len(), MAX_HEADER_BYTES)?;
+        let mut records = Vec::new();
+        {
+            let mut query = tx.prepare("SELECT id, ciphertext FROM records")?;
+            let mut rows = query.query([])?;
+            let mut bytes = 0;
+            while let Some(row) = rows.next()? {
+                let id: String = row.get(0)?;
+                let blob: Vec<u8> = row.get(1)?;
+                check_record(&id, &blob)?;
+                bytes += blob.len();
+                if records.len() == MAX_RECORDS || bytes > MAX_TOTAL_BYTES {
+                    return Err(Error::TooLarge);
+                }
+                records.push((id, blob));
+            }
+        }
+        tx.commit()?;
+        Ok(Snapshot { header, records })
+    }
+
+    fn write(&mut self, sql: &str, values: impl Params) -> Result<()> {
+        // 先取得写锁再检查其他连接是否提交过数据，避免覆盖旧会话看不到的修改。
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if data_version(&tx)? != self.data_version {
+            return Err(Error::Conflict);
+        }
+        if tx.execute(sql, values)? != 1 {
+            return Err(Error::MissingRecord);
+        }
+        let (count, bytes): (i64, i64) = tx.query_row(
+            "SELECT count(*), coalesce(sum(length(ciphertext)), 0) FROM records",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        if count > MAX_RECORDS as i64 || bytes > MAX_TOTAL_BYTES as i64 {
+            return Err(Error::TooLarge);
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn insert(&mut self, id: &str, blob: &[u8]) -> Result<()> {
+        check_record(id, blob)?;
+        self.write(INSERT, params![id, blob])
+    }
+
+    pub fn update(&mut self, id: &str, blob: &[u8]) -> Result<()> {
+        check_record(id, blob)?;
+        self.write(
+            "UPDATE records SET ciphertext = ?2 WHERE id = ?1",
+            params![id, blob],
+        )
+    }
+
+    pub fn delete(&mut self, id: &str) -> Result<()> {
+        self.write("DELETE FROM records WHERE id = ?1", [id])
+    }
+
+    pub fn replace_header(&mut self, header: &[u8]) -> Result<()> {
+        check_size(header.len(), MAX_HEADER_BYTES)?;
+        self.write("UPDATE vault SET header = ?1 WHERE id = 1", [header])
+    }
+}
+
+#[cfg(test)]
+mod tests;

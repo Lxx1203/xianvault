@@ -1,0 +1,221 @@
+import { useId, useState, type FormEvent } from "react";
+import {
+  ArrowLeft, ArrowRight, Eye, EyeOff, FolderOpen, Import, Info, Moon, Sun,
+} from "lucide-react";
+import type { AccessProps } from "@xianvault/types";
+import { Logo } from "@xianvault/ui";
+import { usePasswordVisibility } from "./usePasswordVisibility";
+import "./access.css";
+
+function VaultArt() {
+  return (
+    <svg className="access-art" width="128" height="112" viewBox="0 0 160 140" aria-hidden="true">
+      <defs>
+        <radialGradient id="xva-shadow">
+          <stop stopColor="#092F2E" stopOpacity=".34" />
+          <stop offset="1" stopColor="#092F2E" stopOpacity="0" />
+        </radialGradient>
+        <linearGradient id="xva-side" x2="0" y2="1">
+          <stop stopColor="#478F87" />
+          <stop offset=".15" stopColor="#246D66" />
+          <stop offset="1" stopColor="#12413F" />
+        </linearGradient>
+        <linearGradient id="xva-shell" x2=".35" y2="1">
+          <stop stopColor="#A4E2CC" />
+          <stop offset=".3" stopColor="#72C4AF" />
+          <stop offset="1" stopColor="#429687" />
+        </linearGradient>
+        <linearGradient id="xva-door" x2=".65" y2="1">
+          <stop stopColor="#86CFB8" />
+          <stop offset="1" stopColor="#429889" />
+        </linearGradient>
+        <linearGradient id="xva-metal" x2=".55" y2="1">
+          <stop stopColor="#FFF" />
+          <stop offset=".44" stopColor="#DEEDE8" />
+          <stop offset=".52" stopColor="#A5C7C3" />
+          <stop offset="1" stopColor="#ECF6F2" />
+        </linearGradient>
+      </defs>
+      <ellipse cx="80" cy="124" rx="77" ry="15" fill="url(#xva-shadow)" />
+      <g transform="translate(14 17) skewY(3)">
+        <path d="M11 96h16v7q0 3-3 3H14q-3 0-3-3Zm72 0h17v7q0 3-3 3H86q-3 0-3-3Z" fill="#173F3D" />
+        <path d="M4 4 22-7q5-4 11-4h82q14 0 14 14v73q0 9-7 13l-17 10-20 1H14Q0 100 0 86V14Q0 8 4 4Z" fill="url(#xva-side)" />
+        <path d="M4 4 22-7q5-4 11-4h82q7 0 11 5L107 5 97 10H4Z" fill="#BAEDDB" />
+        <rect width="111" height="100" rx="14" fill="url(#xva-shell)" stroke="#DDFFF1" strokeOpacity=".36" />
+        <rect x="8" y="9" width="95" height="84" rx="10" fill="#B1F5DD" fillOpacity=".55" />
+        <rect x="8" y="8" width="95" height="84" rx="10" fill="#195C56" />
+        <rect x="11" y="11" width="89" height="78" rx="7" fill="url(#xva-door)" stroke="#B2EBD6" strokeOpacity=".6" />
+        {[20, 63].map(y => (
+          <g key={y} transform={`translate(96 ${y})`}>
+            <rect y="2" width="9" height="18" rx="3" fill="#236F66" />
+            <rect width="9" height="18" rx="3" fill="url(#xva-metal)" />
+            <path d="M0 9h9" stroke="#588C85" />
+          </g>
+        ))}
+        <rect x="19" y="36" width="9" height="32" rx="4.5" fill="#235F5B" />
+        <rect x="17" y="34" width="9" height="32" rx="4.5" fill="url(#xva-metal)" />
+        <g transform="translate(59 50)">
+          <circle cy="3" r="27" fill="#174D47" fillOpacity=".6" />
+          <circle r="27" fill="url(#xva-metal)" />
+          <circle r="23.5" fill="#193F3E" />
+          <circle r="20" fill="none" stroke="#CDEAE2" strokeWidth="3.5" strokeDasharray="1.22 4.016" transform="rotate(-2)" />
+          <path d="M-3-25h6l-3 5Z" fill="#F6BD73" />
+          <circle cy="1.5" r="15" fill="#0B2F2C" />
+          <circle r="15" fill="url(#xva-metal)" />
+          <circle r="11.5" fill="#C1DCD6" stroke="#F1FCF7" />
+          <path d="m4-6 3-4" stroke="#30665F" strokeWidth="2.5" strokeLinecap="round" />
+        </g>
+      </g>
+    </svg>
+  );
+}
+
+function PasswordField({ label, name, placeholder, autoFocus }: {
+  label: string;
+  name: string;
+  placeholder: string;
+  autoFocus?: boolean;
+}) {
+  const [visible, setVisible] = usePasswordVisibility();
+  const id = useId();
+  const hint = (visible ? "隐藏" : "显示") + label;
+  return (
+    <div className="field">
+      <label htmlFor={id}>{label}</label>
+      <div className="master-input" onBlur={e => {
+        if (!e.currentTarget.contains(e.relatedTarget)) setVisible(false);
+      }}>
+        <input
+          id={id} className="input" name={name} type={visible ? "text" : "password"}
+          placeholder={placeholder} autoFocus={autoFocus} autoComplete="off"
+          autoCapitalize="none" autoCorrect="off" spellCheck={false} required
+        />
+        <button type="button" className="icon-btn" title={hint} aria-label={hint}
+          onMouseDown={e => e.preventDefault()}
+          onClick={e => {
+            if (e.detail > 0) document.getElementById(id)?.focus();
+            setVisible(!visible);
+          }}>
+          {visible ? <EyeOff size={17} /> : <Eye size={17} />}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+const submitLabels = {
+  create: "创建并解锁",
+  unlock: "解锁密码库",
+  restore: "选择备份文件并恢复",
+  change: "修改主密码",
+};
+
+export function MasterForm({ mode, busy, setBusy, submit }: {
+  mode: keyof typeof submitLabels;
+  busy: boolean;
+  setBusy: (pending: boolean) => void;
+  submit: (password: string, current: string) => Promise<void | boolean>;
+}) {
+  const setting = mode === "create" || mode === "change";
+  const [error, setError] = useState("");
+  const [changed, setChanged] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy) return;
+    const form = event.currentTarget;
+    const data = new FormData(form);
+    const password = String(data.get("password") ?? "");
+    const current = String(data.get("current") ?? "");
+    if (mode === "change" && !current) return setError("请输入当前主密码。");
+    if (!password) return setError("请输入主密码。");
+    if (setting && Array.from(password).length < 10) return setError("主密码至少需要 10 个字符。");
+    if (new TextEncoder().encode(password).length > 1024) return setError("主密码不能超过 1024 字节。");
+    if (setting && password !== data.get("confirm")) return setError("两次输入的主密码不一致。");
+
+    // 打开系统文件选择器或等待密钥派生前，先清空表单。
+    form.reset();
+    setBusy(true);
+    setError("");
+    setChanged(false);
+    try {
+      await submit(password, current);
+      if (mode === "change") setChanged(true);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "操作失败，请重试。");
+    } finally {
+      setBusy(false);
+      setAttempt(n => n + 1);
+    }
+  }
+
+  return (
+    <form className="master-form" onSubmit={handleSubmit} noValidate autoComplete="off"
+      onInput={() => { setError(""); setChanged(false); }}>
+      <fieldset key={attempt} disabled={busy}>
+        {mode === "change" && (
+          <PasswordField name="current" label="当前主密码" placeholder="输入当前主密码" autoFocus />
+        )}
+        <PasswordField name="password" autoFocus={mode !== "change"}
+          label={mode === "change" ? "新主密码" : mode === "restore" ? "备份时的主密码" : "主密码"}
+          placeholder={setting ? "至少 10 个字符" : "输入主密码"}
+        />
+        {setting && (
+          <PasswordField name="confirm" label={mode === "change" ? "确认新主密码" : "确认主密码"}
+            placeholder="再次输入主密码" />
+        )}
+        {mode === "create" && (
+          <p className="access-hint"><Info size={15} />主密码无法找回。仅凭加密备份无法恢复密码库。</p>
+        )}
+        {error && <p role="alert" className="error">{error}</p>}
+        {changed && <p role="status" className="settings-success">主密码已修改。</p>}
+        <button type="submit" className="btn primary">
+          {mode === "restore" && <FolderOpen size={16} />}
+          {busy ? "处理中…" : submitLabels[mode]}
+          {(mode === "unlock" || mode === "create") && <ArrowRight size={16} />}
+        </button>
+      </fieldset>
+    </form>
+  );
+}
+
+export function Access({ vaultName, vaults, theme, onTheme, onSwitch, onCreate, onUnlock, onRestore }: AccessProps) {
+  const [restore, setRestore] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const mode = restore ? "restore" : vaultName ? "unlock" : "create";
+  const themeLabel = theme === "dark" ? "切换到浅色主题" : "切换到深色主题";
+  return (
+    <div className="access">
+      <header>
+        <div className="access-brand"><Logo size={29} />XianVault</div>
+        <button type="button" className="icon-btn" title={themeLabel} aria-label={themeLabel} disabled={busy}
+          onClick={() => onTheme(theme === "dark" ? "light" : "dark")}>
+          {theme === "dark" ? <Sun size={18} /> : <Moon size={18} />}
+        </button>
+      </header>
+      <section className="access-body">
+        <VaultArt />
+        <h1>{restore ? "从备份恢复" : vaultName ? "密码库已锁定" : "创建本地密码库"}</h1>
+        {mode === "create" && <p>设置主密码，保护保存在这台设备上的登录信息。</p>}
+        {restore && <p>验证备份后打开新库。{vaultName && "原库会保留，锁定后可切换。"}</p>}
+        {mode === "unlock" && (vaults.length > 1 ? (
+          <label className="field">
+            密码库
+            <select className="input" value={vaultName ?? ""} disabled={busy}
+              onChange={e => onSwitch(e.target.value)}>
+              {vaults.map(name => <option key={name}>{name}</option>)}
+            </select>
+          </label>
+        ) : <p>输入主密码以继续访问本地密码库。</p>)}
+        <MasterForm key={mode + vaultName} mode={mode} busy={busy} setBusy={setBusy}
+          submit={restore ? onRestore : vaultName ? onUnlock : onCreate} />
+        <button type="button" className="btn ghost access-secondary" disabled={busy}
+          onClick={() => setRestore(!restore)}>
+          {restore ? <ArrowLeft size={16} /> : <Import size={16} />}
+          {restore ? vaultName ? "返回解锁" : "返回创建密码库" : "从加密备份恢复"}
+        </button>
+      </section>
+    </div>
+  );
+}

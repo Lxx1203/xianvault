@@ -10,6 +10,7 @@
     "build": "pnpm --filter @xianvault/desktop tauri build --no-bundle -- --locked",
     "dev:web": "pnpm --filter @xianvault/desktop dev",
     "build:web": "pnpm --filter @xianvault/desktop build",
+    "test:web": "node --experimental-strip-types --test apps/desktop/tests/ipc.test.mjs",
     "typecheck": "pnpm -r typecheck"
   }
 }

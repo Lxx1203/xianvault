@@ -12,3 +12,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.92"
 publish = false
+
+# Keep the full password derivation cost without debug-mode slowdowns in the hot loop.
+[profile.dev.package.argon2]
+opt-level = 3

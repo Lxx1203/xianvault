@@ -1,7 +1,7 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import { AppShell } from "@xianvault/ui";
 import "@xianvault/ui/styles.css";
+import { App } from "./App";
 
 const root = document.getElementById("root");
 if (!root) {
@@ -10,6 +10,6 @@ if (!root) {
 
 createRoot(root).render(
   <StrictMode>
-    <AppShell />
+    <App />
   </StrictMode>,
 );
