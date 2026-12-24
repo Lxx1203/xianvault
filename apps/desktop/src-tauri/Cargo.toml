@@ -26,3 +26,7 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["NSPast
 
 [target.'cfg(windows)'.dependencies]
 clipboard-win = "5.5"
+windows-sys = { version = "0.61", features = ["Win32_System_RemoteDesktop", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gio = "0.22"

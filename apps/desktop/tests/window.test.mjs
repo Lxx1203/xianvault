@@ -151,6 +151,29 @@ test("主窗口在保存的深色主题生效后才首次显示，后台锁库�
   assert.deepEqual(themes, ["dark"]);
 });
 
+test("系统锁定立即关掉已打开的编辑器并回到解锁页", async t => {
+  const { opened } = await mount(t, { enabled: true, available: true });
+  await unlock();
+  await click(button("新建"));
+  assert.ok(get(".we-editor"));
+  await send("system-lock");
+  assert.equal(get(".we-editor"), null);
+  assert.ok(button("解锁密码库"));
+  assert.deepEqual(opened, []);
+});
+
+test("睡眠时取消快捷解锁，迟到的指纹响应不能重新打开密码库", async t => {
+  const pending = Promise.withResolvers();
+  const { calls, opened } = await mount(t, { available: true, enabled: true, pending });
+  await send("quick-unlock", true);
+  assert.equal(calls.at(-1), "unlockTouchId");
+  await send("system-lock");
+  await act(async () => pending.resolve());
+  assert.ok(button("解锁密码库"));
+  assert.deepEqual(opened, [{ session: null, hideMain: true }]);
+  assert.equal(calls.filter(action => action === "unlockTouchId").length, 1);
+});
+
 test("浅色主题的星标和辅助文字达到对比度要求，深色主题保留原色", () => {
   const css = path => readFileSync(new URL(path, import.meta.url), "utf8");
   const ui = css("../../../packages/ui/src/styles.css");

@@ -32,6 +32,7 @@ function MainWindow() {
   const returnToTray = useRef<boolean | undefined>(undefined);
   const session = useRef<{ epoch: number; canUnlock: boolean } | undefined>(undefined);
   const pending = useRef(false);
+  const relock = useRef(false);
   const shown = useRef(false);
 
   // 等 VaultScreen 的布局效果应用主题，启动失败时也必须显示重试入口。
@@ -78,7 +79,12 @@ function MainWindow() {
     setScreen(undefined);
     setError("");
     try {
-      show({ status: await lock() });
+      // 系统通知可能在上一条锁定命令返回前使其会话编号失效。
+      do {
+        relock.current = false;
+        const status = await lock();
+        if (!relock.current) show({ status });
+      } while (relock.current);
     } catch {
       setError("无法连接本地密码库，请重试或退出应用。");
     } finally {
@@ -89,6 +95,11 @@ function MainWindow() {
   useEffect(() => {
     let active = true;
     const subscriptions = [
+      listen("system-lock", () => {
+        if (!active) return;
+        if (pending.current) relock.current = true;
+        else void reset();
+      }),
       listen<number>("vault-locked", event => {
         if (active && session.current?.epoch === event.payload) void reset();
       }),

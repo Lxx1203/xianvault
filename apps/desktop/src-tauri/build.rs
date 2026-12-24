@@ -3,7 +3,7 @@ use std::{env, path::PathBuf, process::Command};
 fn main() {
     tauri_build::build();
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
-        build_touch_id();
+        build_macos();
     }
 }
 
@@ -21,9 +21,11 @@ fn xcrun_path(args: &[&str]) -> PathBuf {
     PathBuf::from(String::from_utf8(output.stdout).unwrap().trim())
 }
 
-fn build_touch_id() {
-    const SOURCE: &str = "native/TouchID.swift";
-    println!("cargo:rerun-if-changed={SOURCE}");
+fn build_macos() {
+    const SOURCES: [&str; 2] = ["native/TouchID.swift", "native/SystemLock.swift"];
+    for source in SOURCES {
+        println!("cargo:rerun-if-changed={source}");
+    }
     for var in ["DEVELOPER_DIR", "SDKROOT", "MACOSX_DEPLOYMENT_TARGET"] {
         println!("cargo:rerun-if-env-changed={var}");
     }
@@ -52,11 +54,13 @@ fn build_touch_id() {
         .arg("-target")
         .arg(format!("{arch}-apple-macosx{version}"))
         .args(["-parse-as-library", "-emit-library", "-static", "-O"])
-        .args(["-module-name", "XianVaultTouchID", SOURCE, "-o"])
-        .arg(out.join("libXianVaultTouchID.a"))
+        .args(["-module-name", "XianVaultNative"])
+        .args(SOURCES)
+        .arg("-o")
+        .arg(out.join("libXianVaultNative.a"))
         .status()
         .expect("无法运行 swiftc");
-    assert!(status.success(), "触控 ID 模块编译失败");
+    assert!(status.success(), "macOS 原生模块编译失败");
 
     // Swift 对象自带框架链接指令。静态兼容库来自工具链，运行时由系统提供。
     let toolchain = swiftc.ancestors().nth(2).unwrap();
@@ -69,6 +73,6 @@ fn build_touch_id() {
         "cargo:rustc-link-search=native={}/usr/lib/swift",
         sdk.display()
     );
-    println!("cargo:rustc-link-lib=static=XianVaultTouchID");
+    println!("cargo:rustc-link-lib=static=XianVaultNative");
     println!("cargo:rustc-link-arg=-Wl,-rpath,/usr/lib/swift");
 }

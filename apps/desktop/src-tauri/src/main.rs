@@ -4,6 +4,7 @@ mod clipboard;
 mod library;
 mod quick;
 mod session;
+mod system_lock;
 #[cfg(target_os = "macos")]
 mod touch_id;
 mod tray;
@@ -156,6 +157,7 @@ fn main() {
                     .set_description(notice)
                     .show();
             }
+            system_lock::register(app.handle());
             let shortcut = quick::register(app.handle());
             if let Err(error) = tray::create(app, shortcut) {
                 eprintln!("无法创建系统托盘，关闭主窗口时将退出应用：{error}");

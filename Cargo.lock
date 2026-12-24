@@ -4581,6 +4581,7 @@ version = "0.1.0"
 dependencies = [
  "arboard",
  "clipboard-win",
+ "gio",
  "objc2-app-kit",
  "rfd",
  "serde",
@@ -4592,6 +4593,7 @@ dependencies = [
  "tempfile",
  "time",
  "vault-core",
+ "windows-sys 0.61.2",
  "zeroize",
 ]
 
