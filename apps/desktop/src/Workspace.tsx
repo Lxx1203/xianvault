@@ -5,6 +5,7 @@ import {
 } from "lucide-react";
 import { Logo } from "@xianvault/ui";
 import type { CopyField, Detail, EntryInput, Summary, WorkspaceProps } from "@xianvault/types";
+import { ThemeToggle } from "./ThemeToggle";
 import { Avatar, WorkspaceDetail } from "./WorkspaceDetail";
 import { WorkspaceEditor } from "./WorkspaceEditor";
 import { TrashDialog } from "./TrashDialog";
@@ -44,7 +45,7 @@ function counts(values: string[]) {
 
 export function Workspace({
   entries, matches, query, onQuery, onDetail, onReveal, onTotp, onCopy, onGenerate, onSave,
-  onDelete, onSettings, onLock, onQuick, shortcut, settingsOpen,
+  onDelete, onSettings, onLock, onQuick, shortcut, settingsOpen, theme, onTheme, themePending,
   trashCount, onListTrash, onRestoreEntry, onPurge,
 }: WorkspaceProps) {
   const [filter, setFilter] = useState<Filter>({ kind: "all" });
@@ -199,7 +200,10 @@ export function Workspace({
           <ScanSearch size={16} />快捷搜索{shortcut && <kbd>{shortcut}</kbd>}
         </button>
         <div className="ws-tools">
-          <button className="btn ghost" onClick={onSettings}><Settings size={16} />设置</button>
+          <button className="btn ghost" onClick={onSettings} disabled={themePending}>
+            <Settings size={16} />设置
+          </button>
+          <ThemeToggle theme={theme} onTheme={onTheme} disabled={themePending} />
           <button className="btn ghost" title={`锁定 (${modifier} L)`} onClick={onLock}>
             <LockKeyhole size={16} />锁定
           </button>

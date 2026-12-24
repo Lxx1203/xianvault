@@ -1,9 +1,10 @@
 import { useEffect, useId, useLayoutEffect, useState } from "react";
 import {
-  ArrowLeft, ArrowRight, Eye, EyeOff, FingerprintPattern, FolderOpen, Import, Info, Moon, ShieldCheck, Sun,
+  ArrowLeft, ArrowRight, Eye, EyeOff, FingerprintPattern, FolderOpen, Import, Info, ShieldCheck,
 } from "lucide-react";
 import type { AccessProps, BackupInfo } from "@xianvault/types";
 import { Logo } from "@xianvault/ui";
+import { ThemeToggle } from "./ThemeToggle";
 import { usePasswordVisibility } from "./usePasswordVisibility";
 import { useTouchId } from "./touchId";
 import "./access.css";
@@ -221,7 +222,8 @@ export function MasterForm({ mode, busy, setBusy, submit, onRestore, touchId, qu
 }
 
 export function Access({
-  vaultName, vaults, theme, onTheme, onSwitch, onCreate, onUnlock, onRestore, onVerifyBackup, onCancelQuick, touchId,
+  vaultName, vaults, theme, onTheme, themePending, onSwitch, onCreate, onUnlock, onRestore, onVerifyBackup,
+  onCancelQuick, touchId,
 }: AccessProps) {
   const [restore, setRestore] = useState(false);
   const [formBusy, setFormBusy] = useState(false);
@@ -230,7 +232,6 @@ export function Access({
   const busy = formBusy || verifying;
   const quick = !!onCancelQuick;
   const mode = restore && !quick ? "verify" : vaultName ? "unlock" : "create";
-  const themeLabel = theme === "dark" ? "切换到浅色主题" : "切换到深色主题";
   const { status, skipAuto } = useTouchId(mode === "unlock" ? touchId?.status : undefined,
     busy, quick ? unlockTouchId : undefined);
   const canUnlock = status?.available && status.enabled;
@@ -270,10 +271,7 @@ export function Access({
     <div className="access">
       <header>
         <div className="access-brand"><Logo size={29} />XianVault</div>
-        <button type="button" className="icon-btn" title={themeLabel} aria-label={themeLabel} disabled={busy}
-          onClick={() => onTheme(theme === "dark" ? "light" : "dark")}>
-          {theme === "dark" ? <Sun size={18} /> : <Moon size={18} />}
-        </button>
+        <ThemeToggle theme={theme} onTheme={onTheme} disabled={busy || themePending} />
       </header>
       <section className="access-body" onInput={() => { skipAuto(); setTouchError(""); }}>
         <VaultArt />
