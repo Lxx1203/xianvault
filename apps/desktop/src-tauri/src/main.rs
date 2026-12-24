@@ -122,6 +122,13 @@ fn main() {
                     std::process::exit(1);
                 }
             };
+            if let Some(notice) = &library.reset_notice {
+                rfd::MessageDialog::new()
+                    .set_title("XianVault · 设置已重置")
+                    .set_level(rfd::MessageLevel::Warning)
+                    .set_description(notice)
+                    .show();
+            }
             app.manage(Mutex::new(Session::new(library)));
             let shortcut = quick::register(app.handle());
             if let Err(error) = tray::create(app, shortcut) {

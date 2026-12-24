@@ -97,7 +97,7 @@ pnpm dev
 - 如需恢复，将备份复制到目标电脑，在同一入口输入备份时的主密码，明确选择「恢复到新库」并选择文件。应用会重新验证整个备份和每条记录，成功后才写入新库并切换。原库保留，可在锁定后从下拉列表切回。
 - 修改主密码只重新保护当前库的数据密钥。既有备份不受影响。请妥善保管旧备份，若怀疑凭据已经泄露，应同时更换相关网站的密码。
 
-密码库保存在应用本地数据目录的 `vaults` 子目录。macOS 下为 `~/Library/Application Support/app.xianvault.desktop/vaults`。该目录的 `settings.json` 记录当前库文件名、主题、计时设置和各库文件名对应的上次备份时间，不记录备份路径。
+密码库保存在应用本地数据目录的 `vaults` 子目录。macOS 下为 `~/Library/Application Support/app.xianvault.desktop/vaults`。该目录的 `settings.json` 记录当前库文件名、主题、计时设置和各库文件名对应的上次备份时间，不记录备份路径。若设置文件损坏，应用会先在同一目录保留 `settings.corrupt-*.json` 副本，再恢复默认设置并弹窗提示。首次启动没有设置文件时不会提示。
 
 ## 实现与保护范围
 

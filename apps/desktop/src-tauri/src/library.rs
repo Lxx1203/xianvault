@@ -52,6 +52,7 @@ struct Config {
 pub struct Library {
     dir: PathBuf,
     config: Config,
+    pub reset_notice: Option<String>,
     // 持有至进程退出，避免多个桌面进程同时缓存同一密码库的解锁密钥。
     _instance: fs::File,
 }
@@ -79,16 +80,37 @@ impl Library {
             .write(true)
             .open(dir.join(".instance"))?;
         instance.try_lock()?;
-        let config = fs::read(dir.join(CONFIG))
-            .ok()
-            .and_then(|data| serde_json::from_slice::<Config>(&data).ok())
-            .filter(|cfg| cfg.preferences.valid())
-            .unwrap_or_default();
-        Ok(Self {
+        let mut library = Self {
             dir,
-            config,
+            config: Config::default(),
+            reset_notice: None,
             _instance: instance,
-        })
+        };
+        let data = match fs::read(library.dir.join(CONFIG)) {
+            Ok(data) => data,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(library),
+            Err(error) => return Err(error),
+        };
+        if let Ok(config) = serde_json::from_slice::<Config>(&data)
+            && config.preferences.valid()
+        {
+            library.config = config;
+        } else {
+            // 独占创建副本并刷盘成功后才能原子替换原设置。读取或备份失败时保留原件。
+            let mut copy = tempfile::Builder::new()
+                .prefix("settings.corrupt-")
+                .suffix(".json")
+                .tempfile_in(&library.dir)?;
+            copy.write_all(&data)?;
+            copy.as_file().sync_all()?;
+            let (_, path) = copy.keep()?;
+            library.write(&library.config)?;
+            library.reset_notice = Some(format!(
+                "设置文件损坏，已重置为默认设置（空闲 5 分钟锁定，复制后 30 秒清理剪贴板）。原文件副本保存在密码库目录下的 {}。请核对当前密码库和设置。",
+                path.file_name().unwrap().to_string_lossy()
+            ));
+        }
+        Ok(library)
     }
 
     pub fn preferences(&self) -> Preferences {
@@ -208,6 +230,57 @@ impl Library {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_settings_are_silent_and_unreadable_settings_are_not_reset() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(CONFIG);
+        let library = Library::new(dir.path().to_owned()).unwrap();
+        assert!(library.reset_notice.is_none());
+        assert!(!path.exists());
+        drop(library);
+        fs::create_dir(&path).unwrap();
+        assert!(Library::new(dir.path().to_owned()).is_err());
+        assert!(path.is_dir());
+    }
+
+    #[test]
+    fn corrupt_settings_are_preserved_before_reset_and_warn_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(CONFIG);
+        let mut copies = Vec::new();
+        for data in [
+            b"{\xff".as_slice(),
+            br#"{"preferences":{"theme":"dark","idleMinutes":0,"clipboardSeconds":10}}"#,
+        ] {
+            fs::write(&path, data).unwrap();
+            let library = Library::new(dir.path().to_owned()).unwrap();
+            let notice = library.reset_notice.as_ref().unwrap();
+            assert!(notice.contains("已重置"));
+            assert_eq!(library.preferences().idle_minutes, 5);
+            let copy = fs::read_dir(dir.path())
+                .unwrap()
+                .flatten()
+                .find(|file| {
+                    file.file_name()
+                        .to_string_lossy()
+                        .starts_with("settings.corrupt-")
+                        && notice.contains(file.file_name().to_str().unwrap())
+                })
+                .unwrap();
+            copies.push((copy.path(), data));
+            drop(library);
+            assert!(
+                Library::new(dir.path().to_owned())
+                    .unwrap()
+                    .reset_notice
+                    .is_none()
+            );
+        }
+        for (copy, data) in copies {
+            assert_eq!(fs::read(copy).unwrap(), data);
+        }
+    }
 
     #[test]
     fn only_local_files_are_selectable_and_settings_are_bounded() {
