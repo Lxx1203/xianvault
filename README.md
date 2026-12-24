@@ -1,6 +1,6 @@
 # XianVault
 
-桌面密码管理器的初始工程，采用 Tauri 2、Rust、React 和 TypeScript。启动后仅显示一个静态主窗口。当前没有密码库、凭据存储或加密功能，不能用于保管密码。
+桌面密码管理器的初始工程，采用 Tauri 2、Rust、React 和 TypeScript。桌面端支持系统托盘常驻。当前没有密码库、凭据存储或加密功能，不能用于保管密码。
 
 [开发记录（DEV.md）](DEV.md) 按日期汇总已完成的功能、工程变更和各平台的验证情况。
 
@@ -17,12 +17,20 @@ pnpm dev
 
 `pnpm dev` 会启动 Vite 和 Tauri。仅预览前端时可单独运行 `pnpm dev:web`，访问 <http://localhost:1420>。这两个命令共用端口，请勿同时运行。
 
+## 系统托盘
+
+桌面端启动时显示主窗口和托盘图标。关闭主窗口后，XianVault 会隐藏窗口并继续运行。选择托盘菜单中的「退出 XianVault」可完全退出。若创建托盘失败，关闭主窗口时会直接退出。
+
+- Windows 和 macOS 可左键单击托盘图标恢复并聚焦主窗口，右键打开菜单，选择「显示主窗口」或「隐藏主窗口」。macOS 的托盘图标位于菜单栏，点击程序坞图标也可恢复窗口。
+- Linux 需要支持 AppIndicator 的桌面环境，使用托盘菜单显示或隐藏主窗口。
+- `pnpm dev:web` 仅预览网页，不提供系统托盘。
+
 ## 工作区
 
 | 目录 | 当前内容 |
 | --- | --- |
 | `apps/desktop/src` | React 入口，挂载共享窗口组件 |
-| `apps/desktop/src-tauri` | Rust 启动入口、单窗口配置和权限清单，未注册业务命令 |
+| `apps/desktop/src-tauri` | Rust 启动入口、系统托盘、主窗口配置和权限清单，未注册业务命令 |
 | `crates/vault-core` | 预留密码库操作与会话管理 |
 | `crates/crypto`、`crates/storage` | 分别预留密码学库封装和密文存储 |
 | `packages/ui` | 共享窗口组件和样式 |
