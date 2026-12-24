@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
-  Detail, EntryInput, GeneratorOptions, Preferences, Summary, TouchIdStatus,
+  CopyField, Detail, EntryInput, GeneratorOptions, Preferences, Summary, TotpCode, TouchIdStatus,
 } from "@xianvault/types";
 
 export interface Status {
@@ -32,7 +32,8 @@ interface Commands {
   delete: [{ id: string }, Summary[]];
   detail: [{ id: string }, Detail];
   reveal: [{ id: string }, string];
-  copy: [{ id: string; field: "username" | "password" }, boolean];
+  totp: [{ id: string }, TotpCode];
+  copy: [{ id: string; field: CopyField }, boolean];
   generate: [{ options: GeneratorOptions }, string];
 }
 

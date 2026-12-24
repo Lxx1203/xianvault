@@ -30,12 +30,24 @@ export interface Summary {
 
 export interface Detail extends Summary {
   notes: string;
+  hasTotp: boolean;
 }
 
-export interface EntryInput extends Omit<Detail, "id"> {
+export interface TotpCode {
+  code: string;
+  /** Unix time in seconds, exclusive. */
+  expiresAt: number;
+  period: number;
+}
+
+export type CopyField = "password" | "username" | "totp";
+
+export interface EntryInput extends Omit<Detail, "id" | "hasTotp"> {
   id: string | null;
   /** Keep the existing password when editing. */
   password: string | null;
+  /** null keeps the existing key, "" removes it, any other value sets a new key. */
+  totp: string | null;
 }
 
 export interface GeneratorOptions {
@@ -54,7 +66,8 @@ export interface WorkspaceProps {
   matches: Summary[];
   onDetail: (id: string) => Promise<Detail>;
   onReveal: (id: string) => Promise<string>;
-  onCopy: (id: string, field: "password" | "username") => Promise<void>;
+  onTotp: (id: string) => Promise<TotpCode>;
+  onCopy: (id: string, field: CopyField) => Promise<void>;
   onSave: (input: EntryInput) => Promise<string>;
   onDelete: (id: string) => Promise<void>;
   onGenerate: (options: GeneratorOptions) => Promise<string>;

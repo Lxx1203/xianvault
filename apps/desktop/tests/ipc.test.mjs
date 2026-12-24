@@ -8,7 +8,7 @@ import { touchIdFor, touchIdProbe } from "../src/touchId.ts";
 globalThis.window = {};
 afterEach(clearMocks);
 
-test("锁定后丢弃迟到的搜索、详情和明文密码，也不再请求旧会话", async () => {
+test("锁定后丢弃迟到的搜索、详情、明文密码和动态验证码，也不再请求旧会话", async () => {
   const pending = Promise.withResolvers();
   let current = true;
   let requests = 0;
@@ -21,12 +21,14 @@ test("锁定后丢弃迟到的搜索、详情和明文密码，也不再请求�
     call("search", { query: "demo" }),
     call("detail", { id: "sample" }),
     call("reveal", { id: "sample" }),
+    call("totp", { id: "sample" }),
   ];
   current = false;
   pending.resolve("late response");
   for (const reply of replies) await assert.rejects(reply, /已锁定/);
   await assert.rejects(call("copy", { id: "sample", field: "password" }), /会话已结束/);
-  assert.equal(requests, 3);
+  await assert.rejects(call("copy", { id: "sample", field: "totp" }), /会话已结束/);
+  assert.equal(requests, 4);
 });
 
 test("只处理当前会话的空闲锁定，忽略之前的活动通知", async () => {
@@ -44,18 +46,19 @@ test("只处理当前会话的空闲锁定，忽略之前的活动通知", async
   assert.deepEqual(expired, [5]);
 });
 
-test("复制只传条目标识和字段，前端不请求明文", async () => {
+test("复制密码和动态验证码只传条目标识和字段，前端不请求明文", async () => {
   const calls = [];
   mockIPC((cmd, payload) => {
     calls.push({ cmd, payload });
     return true;
   });
   const call = client(2, () => true, () => assert.fail());
-  await call("copy", { id: "demo", field: "password" });
-  assert.deepEqual(calls, [{
+  const fields = ["password", "totp"];
+  for (const field of fields) await call("copy", { id: "demo", field });
+  assert.deepEqual(calls, fields.map(field => ({
     cmd: "vault",
-    payload: { session: 2, request: { action: "copy", id: "demo", field: "password" } },
-  }]);
+    payload: { session: 2, request: { action: "copy", id: "demo", field } },
+  })));
 });
 
 const vaults = ["个人密码库.sqlite3", "恢复的密码库 1.sqlite3"];

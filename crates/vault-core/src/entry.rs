@@ -1,4 +1,4 @@
-use crate::{Error, Result};
+use crate::{Error, Result, totp::TotpConfig};
 use serde::{Deserialize, Serialize};
 use std::mem;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
@@ -12,6 +12,8 @@ pub struct EntryInput {
     pub username: String,
     /// 更新条目时，None 表示沿用原密码。
     pub password: Option<String>,
+    /// None 保留已有配置，空串移除，其他值作为新密钥或 otpauth 链接解析。
+    pub totp: Option<String>,
     pub notes: String,
     pub category: String,
     pub tags: Vec<String>,
@@ -42,7 +44,7 @@ impl Summary {
 
 #[derive(Default, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct Detail {
+pub struct EntryFields {
     pub id: String,
     pub title: String,
     pub url: String,
@@ -53,16 +55,36 @@ pub struct Detail {
     pub favorite: bool,
 }
 
+/// 只在详情响应中标识是否已配置，避免在磁盘上重复保存或信任此标识。
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Detail {
+    #[serde(flatten)]
+    pub fields: EntryFields,
+    pub has_totp: bool,
+}
+
+impl std::ops::Deref for Detail {
+    type Target = EntryFields;
+
+    fn deref(&self) -> &EntryFields {
+        &self.fields
+    }
+}
+
 /// 仅在读写单条密文时使用，不能作为 IPC 的返回类型。
 #[derive(Serialize, Deserialize, ZeroizeOnDrop)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Record {
-    pub detail: Detail,
+    pub detail: EntryFields,
     pub password: String,
+    // 不配置验证码时，写出的记录仍可被旧版应用读取。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub totp: Option<TotpConfig>,
 }
 
 impl Record {
-    pub fn from_input(id: &str, mut input: EntryInput) -> Result<Self> {
+    pub fn from_input(id: &str, mut input: EntryInput, mut previous: Option<Self>) -> Result<Self> {
         if input.tags.len() > 32 {
             return Err(Error::InvalidEntry("每个条目最多添加 32 个标签"));
         }
@@ -73,8 +95,18 @@ impl Record {
                 tags.push(text.to_owned());
             }
         }
+        if let Some(old) = &mut previous
+            && input.password.is_none()
+        {
+            input.password = Some(mem::take(&mut old.password));
+        }
+        let totp = match input.totp.as_deref() {
+            None => previous.and_then(|mut old| old.totp.take()),
+            Some("") => None,
+            Some(value) => Some(TotpConfig::parse(value)?),
+        };
         let record = Self {
-            detail: Detail {
+            detail: EntryFields {
                 id: id.to_owned(),
                 title: input.title.trim().to_owned(),
                 url: input.url.trim().to_owned(),
@@ -85,6 +117,7 @@ impl Record {
                 favorite: input.favorite,
             },
             password: input.password.take().unwrap_or_default(),
+            totp,
         };
         record.validate()?;
         Ok(record)
@@ -107,6 +140,9 @@ impl Record {
         {
             return Err(Error::InvalidEntry("条目内容过长或包含无效字符"));
         }
+        if let Some(config) = &self.totp {
+            config.validate()?;
+        }
         Ok(())
     }
 
@@ -126,7 +162,9 @@ impl Record {
         .chain(&d.tags)
         .map(String::len)
         .sum::<usize>();
-        let mut bytes = Zeroizing::new(Vec::with_capacity(512 + 6 * string_bytes));
+        // TOTP 配置含最多 205 字节 Base32 和固定长度的参数。
+        let totp_bytes = if self.totp.is_some() { 300 } else { 0 };
+        let mut bytes = Zeroizing::new(Vec::with_capacity(512 + totp_bytes + 6 * string_bytes));
         serde_json::to_writer(&mut *bytes, self).map_err(|_| Error::Encoding)?;
         Ok(bytes)
     }
@@ -156,6 +194,7 @@ mod tests {
             url: "https://example.test/".into(),
             username: "  user ".into(),
             password: Some(" secret ".into()),
+            totp: None,
             notes: " \n".into(),
             category: " 工作 ".into(),
             tags: vec!["  ".into(), " 项目".into(), "测试".into(), "项目 ".into()],
@@ -165,7 +204,7 @@ mod tests {
 
     #[test]
     fn trims_organization_fields_but_preserves_credentials() {
-        let record = Record::from_input("id", sample()).unwrap();
+        let record = Record::from_input("id", sample(), None).unwrap();
         assert_eq!(record.detail.title, "测试");
         assert_eq!(record.detail.category, "工作");
         assert_eq!(record.detail.tags, ["项目", "测试"]);
@@ -175,21 +214,41 @@ mod tests {
     }
 
     #[test]
+    fn records_without_totp_retain_the_original_wire_format() {
+        let legacy = br#"{"detail":{"id":"id","title":"title","url":"","username":"","notes":"","category":"","tags":[],"favorite":false},"password":"sample"}"#;
+        let record: Record = serde_json::from_slice(legacy).unwrap();
+        record.validate().unwrap();
+        assert!(record.totp.is_none());
+        assert!(record.encode().unwrap().as_slice() == legacy);
+    }
+
+    #[test]
+    fn validates_totp_parameters_when_loading_a_stored_record() {
+        let mut input = sample();
+        input.totp = Some("JBSWY3DPEHPK3PXP".into());
+        let record = Record::from_input("id", input, None).unwrap();
+        let mut stored = serde_json::to_value(&record).unwrap();
+        stored["totp"]["period"] = 0.into();
+        let loaded: Record = serde_json::from_value(stored).unwrap();
+        assert!(loaded.validate().is_err());
+    }
+
+    #[test]
     fn rejects_missing_required_invalid_or_oversized_fields() {
         let mut entry = sample();
         entry.title = "   ".into();
-        assert!(Record::from_input("id", entry).is_err());
+        assert!(Record::from_input("id", entry, None).is_err());
         let mut entry = sample();
         entry.password = None;
-        assert!(Record::from_input("id", entry).is_err());
+        assert!(Record::from_input("id", entry, None).is_err());
         let mut entry = sample();
         entry.password = Some("abc\0def".into());
-        assert!(Record::from_input("id", entry).is_err());
+        assert!(Record::from_input("id", entry, None).is_err());
         let mut entry = sample();
         entry.tags = vec!["标签".into(); 33];
-        assert!(Record::from_input("id", entry).is_err());
+        assert!(Record::from_input("id", entry, None).is_err());
         let mut entry = sample();
         entry.notes = "a".repeat(16385);
-        assert!(Record::from_input("id", entry).is_err());
+        assert!(Record::from_input("id", entry, None).is_err());
     }
 }

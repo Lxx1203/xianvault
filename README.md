@@ -1,6 +1,6 @@
 # XianVault
 
-XianVault 是基于 Tauri 2、Rust、React 和 TypeScript 的本地桌面密码管理器。支持离线创建和解锁密码库、管理登录信息、生成密码、加密备份与恢复。应用常驻托盘时，可通过全局快捷键搜索和复制账号信息。无需注册。
+XianVault 是基于 Tauri 2、Rust、React 和 TypeScript 的本地桌面密码管理器。支持离线创建和解锁密码库、管理登录信息、生成密码和 TOTP 动态验证码、加密备份与恢复。应用常驻托盘时，可通过全局快捷键搜索和复制账号信息。无需注册。
 
 当前为开发版，尚未经过独立安全审计。建议先用虚构账号验证保存、重启与恢复。详见[开发规划](dev_markdown/2026_12_21桌面密码管理器开发规划.md)和[开发记录](DEV.md)。
 
@@ -61,6 +61,18 @@ pnpm dev
 
 选中文本时保留系统复制行为。使用应用的复制按钮或密码复制快捷键时，Rust 直接写入系统剪贴板。定时清理、锁定或正常退出前会核对剪贴板内容，系统剪贴板历史仍可能保留副本。Linux 只能按文本比对，无法区分再次复制的相同内容。
 
+## 动态验证码（TOTP）
+
+1. 在网站的两步验证设置中选择手动输入密钥。新建或编辑登录信息，在「验证码」栏粘贴网站提供的 Base32 密钥或 `otpauth://totp/` 链接，保存条目。
+2. 在主窗口选中条目，查看动态验证码和剩余秒数。点击旁边的复制按钮，将验证码填回网站完成验证。若验证码连续无效，请核对系统时间和网站提供的参数。
+3. 需要更新时，在编辑窗口选择「更换密钥」或「移除」，保存后生效。移除前请确认仍能登录网站。在本地移除密钥不会关闭网站的两步验证。
+
+直接输入密钥时，默认使用 SHA1、6 位数字和 30 秒周期。链接可指定 SHA1、SHA256 或 SHA512，6 位或 8 位数字，周期为 15 至 120 秒。密钥支持大小写和分组空格。当前不支持扫描二维码或基于计数器的 HOTP。
+
+验证码到期自动更新，窗口失焦、打开弹窗或锁定后隐藏。复制时应用重新计算当前验证码，在验证码到期或达到剪贴板清理时间后尝试清理，以先到者为准。快捷搜索不显示或复制验证码。
+
+**版本兼容性**　新版可直接打开旧库和恢复旧备份。密钥随条目加密保存并包含在加密备份里。含 TOTP 的密码库和备份需要使用支持 TOTP 的版本打开。请将网站提供的备用恢复码另行保管。
+
 ## 触控 ID 快速解锁（macOS）
 
 1. 在支持触控 ID 的 Mac 上录入指纹。用主密码打开密码库，前往「设置 → 触控 ID」，打开「使用触控 ID 解锁」，输入当前主密码，再按系统提示验证指纹。每个库需要单独开启。
@@ -83,7 +95,7 @@ pnpm dev
 | --- | --- |
 | `apps/desktop/src` | 建库、解锁、三栏主窗口、快捷搜索、编辑及设置 |
 | `apps/desktop/src-tauri` | [窗口权限](https://v2.tauri.app/security/capabilities/)、[内容安全策略](https://v2.tauri.app/security/csp/)、系统托盘、全局快捷键、会话和系统剪贴板 |
-| `crates/vault-core` | 备份格式、恢复校验、条目操作、内存搜索及密码生成 |
+| `crates/vault-core` | 备份格式、恢复校验、条目操作、内存搜索、密码生成及 [TOTP 动态验证码](crates/vault-core/src/totp.rs) |
 | `crates/crypto` | [Argon2id](https://www.rfc-editor.org/rfc/rfc9106.html#section-4) 派生保护密钥，封装随机数据密钥和 [XChaCha20-Poly1305](https://doc.libsodium.org/secret-key_cryptography/aead/chacha20-poly1305/xchacha20-poly1305_construction) 认证加密 |
 | `crates/storage` | SQLite 密文存储、事务、一致性快照、版本及写入冲突检查 |
 | `packages/ui`、`packages/types` | 共享样式、品牌组件和 TypeScript 类型 |
@@ -98,9 +110,9 @@ SQLite 保存加密条目、随机标识和受保护的库头。锁定会释放 
 | `pnpm --filter @xianvault/desktop tauri build --bundles app -- --locked` | 在 macOS 上生成 `target/release/bundle/macos/XianVault.app` |
 | `pnpm build:web` | 构建前端到 `apps/desktop/dist/` |
 | `pnpm typecheck` | 检查所有 TypeScript 包 |
-| `pnpm test:web` | 运行 IPC 与主窗口组件测试，检查会话、弹窗、触控 ID、快捷搜索和复制请求 |
+| `pnpm test:web` | 运行 IPC 与主窗口组件测试，检查会话、弹窗、触控 ID、动态验证码、快捷搜索和复制请求 |
 | `cargo fmt --all --check` | 检查 Rust 格式 |
 | `cargo clippy --workspace --all-targets --locked -- -D warnings` | 检查所有 Rust 目标 |
-| `cargo test --workspace --locked` | 运行 Rust 单元测试和[第一阶段集成测试](crates/vault-core/tests/lifecycle.rs) |
+| `cargo test --workspace --locked` | 运行 Rust 单元测试和[密码库生命周期集成测试](crates/vault-core/tests/lifecycle.rs) |
 
 [GitHub Actions](.github/workflows/ci.yml) 在推送到 `main` 时检查并构建 Windows、macOS 和 Linux 版本。创建或更新拉取请求不会触发构建。

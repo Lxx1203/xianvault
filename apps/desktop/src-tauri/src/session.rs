@@ -7,7 +7,7 @@ use std::{
     path::Path,
     time::{Duration, Instant, SystemTime},
 };
-use vault_core::{Detail, EntryInput, Summary, Vault, generator};
+use vault_core::{Detail, EntryInput, Summary, TotpCode, Vault, generator};
 use zeroize::Zeroizing;
 
 mod biometric;
@@ -17,6 +17,7 @@ mod biometric;
 pub enum Field {
     Password,
     Username,
+    Totp,
 }
 
 #[derive(Deserialize)]
@@ -66,6 +67,9 @@ pub enum Request {
     Reveal {
         id: String,
     },
+    Totp {
+        id: String,
+    },
     Copy {
         id: String,
         field: Field,
@@ -89,6 +93,7 @@ pub enum Response {
     List(Vec<Summary>),
     Detail(Detail),
     Secret(Zeroizing<String>),
+    Totp(TotpCode),
     Saved {
         id: String,
         entries: Vec<Summary>,
@@ -127,6 +132,14 @@ pub struct Session {
 
 fn message(error: vault_core::Error) -> String {
     error.to_string()
+}
+
+// 只按本机当前时间生成，界面不能指定计数器或请求未来的验证码。
+fn unix_seconds() -> Result<u64, String> {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs())
+        .map_err(|_| "无法生成动态验证码，请检查系统时间".into())
 }
 
 impl Session {
@@ -270,6 +283,12 @@ impl Session {
             }
             Detail { id } => return vault.detail(&id).map(Response::Detail).map_err(message),
             Reveal { id } => return vault.password(&id).map(Response::Secret).map_err(message),
+            Totp { id } => {
+                return vault
+                    .totp(&id, unix_seconds()?)
+                    .map(Response::Totp)
+                    .map_err(message);
+            }
             Copy { id, field } => {
                 let seconds = self.library.preferences().clipboard_seconds;
                 match field {
@@ -279,6 +298,13 @@ impl Session {
                     Field::Password => self
                         .clipboard
                         .copy(&vault.password(&id).map_err(message)?, seconds)?,
+                    Field::Totp => {
+                        // 点击复制时重新计算，避免在换码时复制界面上一次显示的值。
+                        let now = unix_seconds()?;
+                        let current = vault.totp(&id, now).map_err(message)?;
+                        self.clipboard
+                            .copy(&current.code, seconds.min(current.expires_at - now))?;
+                    }
                 }
             }
             Generate { options } => {

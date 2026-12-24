@@ -178,11 +178,19 @@ pub async fn open_quick(
     .map_err(|_| OPEN_ERROR)?
 }
 
+// 快捷搜索只允许复制用户名和密码，不继承主窗口新增的字段权限。
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum QuickField {
+    Password,
+    Username,
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "camelCase", deny_unknown_fields)]
 pub enum QuickRequest {
     Search { query: Zeroizing<String> },
-    Copy { id: String, field: Field },
+    Copy { id: String, field: QuickField },
     Activity,
 }
 
@@ -217,7 +225,13 @@ pub enum Reply {
 fn execute(s: &mut Session, epoch: u32, request: QuickRequest) -> Result<Reply, String> {
     let request = match request {
         QuickRequest::Search { query } => Request::Search { query },
-        QuickRequest::Copy { id, field } => Request::Copy { id, field },
+        QuickRequest::Copy { id, field } => Request::Copy {
+            id,
+            field: match field {
+                QuickField::Username => Field::Username,
+                QuickField::Password => Field::Password,
+            },
+        },
         QuickRequest::Activity => Request::Activity,
     };
     match s.execute(epoch, request, None)? {
@@ -279,6 +293,8 @@ mod tests {
             json!({"action":"disableTouchId"}),
             json!({"action":"search","query":"","session":2}),
             json!({"action":"copy","id":"demo","field":"notes"}),
+            json!({"action":"totp","id":"demo"}),
+            json!({"action":"copy","id":"demo","field":"totp"}),
         ] {
             assert!(serde_json::from_value::<QuickRequest>(request).is_err());
         }
@@ -312,13 +328,13 @@ mod tests {
         assert_eq!(hits[0]["username"], "home");
         assert_eq!(hits[1]["username"], "work");
         assert_eq!(reply["theme"], "light");
-        for key in ["notes", "password", "category", "tags"] {
+        for key in ["notes", "password", "category", "tags", "totp", "hasTotp"] {
             assert!(!hits[0].as_object().unwrap().contains_key(key));
         }
         let locked = s.reset().unwrap();
         let copy = || QuickRequest::Copy {
             id: hits[0]["id"].as_str().unwrap().to_owned(),
-            field: Field::Password,
+            field: QuickField::Password,
         };
         assert!(matches!(execute(&mut s, epoch, copy()), Err(e) if e == EXPIRED));
         s.execute(

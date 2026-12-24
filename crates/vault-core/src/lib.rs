@@ -3,10 +3,12 @@
 mod backup;
 mod entry;
 pub mod generator;
+mod totp;
 
 use entry::Record;
 pub use entry::{Detail, EntryInput, Summary};
 use std::{collections::BTreeMap, mem, path::Path, sync::Arc};
+pub use totp::TotpCode;
 use xianvault_crypto::{self as crypto, DataKey, Header};
 use xianvault_storage::{Snapshot, Store};
 use zeroize::Zeroizing;
@@ -39,7 +41,7 @@ pub enum Error {
 
 type Result<T> = std::result::Result<T, Error>;
 
-/// 仅缓存搜索所需的摘要，密码和备注按需解密。
+/// 仅缓存搜索所需的摘要，密码、动态验证码密钥和备注按需解密。
 struct CachedEntry {
     summary: Summary,
     ciphertext: Vec<u8>,
@@ -253,28 +255,35 @@ impl Vault {
     }
 
     pub fn detail(&self, id: &str) -> Result<Detail> {
-        Ok(mem::take(&mut self.load(id)?.detail))
+        let mut record = self.load(id)?;
+        Ok(Detail {
+            fields: mem::take(&mut record.detail),
+            has_totp: record.totp.is_some(),
+        })
     }
 
     pub fn password(&self, id: &str) -> Result<Zeroizing<String>> {
         Ok(Zeroizing::new(mem::take(&mut self.load(id)?.password)))
     }
 
+    pub fn totp(&self, id: &str, unix_seconds: u64) -> Result<TotpCode> {
+        self.load(id)?
+            .totp
+            .as_ref()
+            .ok_or(Error::InvalidEntry("此条目未配置动态验证码"))?
+            .generate(unix_seconds)
+    }
+
     pub fn save(&mut self, mut input: EntryInput) -> Result<String> {
-        let updating = input.id.is_some();
-        let id = match input.id.take() {
+        let (id, previous) = match input.id.take() {
             Some(id) => {
-                if !self.entries.contains_key(&id) {
-                    return Err(Error::NotFound);
-                }
-                if input.password.is_none() {
-                    input.password = Some(mem::take(&mut self.load(&id)?.password));
-                }
-                id
+                let existing = self.load(&id)?;
+                (id, Some(existing))
             }
-            None => crypto::new_id()?,
+            None => (crypto::new_id()?, None),
         };
-        let record = Record::from_input(&id, input)?;
+        let updating = previous.is_some();
+        let record = Record::from_input(&id, input, previous)?;
         let plaintext = record.encode()?;
         let ciphertext = crypto::seal(&self.key, &self.header.vault_id, &id, &plaintext)?;
         drop(plaintext);

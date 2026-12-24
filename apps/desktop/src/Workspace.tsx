@@ -4,7 +4,7 @@ import {
   ScanSearch, Settings, Star, X,
 } from "lucide-react";
 import { Logo } from "@xianvault/ui";
-import type { Detail, EntryInput, Summary, WorkspaceProps } from "@xianvault/types";
+import type { CopyField, Detail, EntryInput, Summary, WorkspaceProps } from "@xianvault/types";
 import { Avatar, WorkspaceDetail } from "./WorkspaceDetail";
 import { WorkspaceEditor } from "./WorkspaceEditor";
 import "./workspace.css";
@@ -42,7 +42,7 @@ function counts(values: string[]) {
 }
 
 export function Workspace({
-  entries, matches, query, onQuery, onDetail, onReveal, onCopy, onGenerate, onSave,
+  entries, matches, query, onQuery, onDetail, onReveal, onTotp, onCopy, onGenerate, onSave,
   onDelete, onSettings, onLock, onQuick, shortcut, settingsOpen, vaultName,
 }: WorkspaceProps) {
   const [filter, setFilter] = useState<Filter>({ kind: "all" });
@@ -91,11 +91,12 @@ export function Workspace({
     setNotice({ text: error instanceof Error ? error.message : "操作失败，请重试", error: true });
   }
 
-  async function copy(field: "password" | "username") {
+  async function copy(field: CopyField) {
     if (!activeId) return;
     try {
       await onCopy(activeId, field);
-      setNotice({ text: field === "password" ? "已复制密码" : "已复制用户名" });
+      const labels = { password: "密码", username: "用户名", totp: "动态验证码" };
+      setNotice({ text: `已复制${labels[field]}` });
     } catch (error) {
       report(error);
     }
@@ -238,9 +239,9 @@ export function Workspace({
       </section>
       {activeId ? (
         <WorkspaceDetail key={`${activeId}-${version}`} id={activeId} modifier={modifier} modal={modal}
-          onDetail={onDetail} onReveal={onReveal} onCopy={copy} onEdit={setEditor}
-          onFavorite={async (entry) => {
-            await onSave({ ...entry, password: null, favorite: !entry.favorite });
+          onDetail={onDetail} onReveal={onReveal} onTotp={onTotp} onCopy={copy} onEdit={setEditor}
+          onFavorite={async ({ hasTotp: _, ...entry }) => {
+            await onSave({ ...entry, password: null, totp: null, favorite: !entry.favorite });
             setVersion((value) => value + 1);
           }}
           deleting={deletingId === activeId} setDeleting={(open) => setDeletingId(open ? activeId : null)}

@@ -1,4 +1,4 @@
-//! 第一阶段验收。测试只使用虚构凭据和临时目录。
+//! 密码库生命周期验收。测试只使用虚构凭据和临时目录。
 
 use std::{fs, path::Path};
 use tempfile::tempdir;
@@ -9,6 +9,9 @@ const MASTER: &str = "Demo-master-before-7zC!";
 const NEW_MASTER: &str = "Demo-master-after-6vU!";
 const ALICE: &str = "alice-demo-9qX";
 const BOB: &str = "bob-demo-3hT";
+// RFC 6238 测试用密钥，十进制文本 12345678901234567890 的 Base32。
+const TOTP_SECRET: &str = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+const NEW_TOTP: &str = "JBSWY3DPEHPK3PXP";
 const HANDLE: &[u8] = b"test-device\0\xff";
 const DEVICE_KEY: [u8; 32] = [0x5a; 32];
 
@@ -26,6 +29,7 @@ fn login(username: &str) -> EntryInput {
         url: "https://books.example.test/sign-in".into(),
         username: username.into(),
         password: Some(format!("  Demo-pass-8bY-{username}  ")),
+        totp: None,
         notes: format!("便签 4qM\n{username} 的阅读清单"),
         category: "阅读 9rT".into(),
         tags: vec!["小说 2aR".into(), "Demo-Club".into()],
@@ -59,6 +63,8 @@ fn check_accounts(vault: &Vault) {
         let list_json = serde_json::to_value(summary).unwrap();
         let detail_json = serde_json::to_value(&item).unwrap();
         assert!(list_json.get("notes").is_none());
+        assert!(list_json.get("hasTotp").is_none());
+        assert_eq!(detail_json["hasTotp"], false);
         for payload in [list_json, detail_json] {
             assert!(payload.get("password").is_none());
             assert!(!payload.to_string().contains(password));
@@ -74,6 +80,10 @@ fn check_files(directory: &Path) {
         for marker in [
             MASTER,
             NEW_MASTER,
+            TOTP_SECRET,
+            NEW_TOTP,
+            "12345678901234567890",
+            "otpauth://",
             ALICE,
             BOB,
             "海边书店",
@@ -191,6 +201,96 @@ fn edit_without_revealing_then_replace_password_and_delete() {
     assert!(vault.detail(&id).is_err());
     assert!(vault.delete(&id).is_err());
     assert!(vault.search("").is_empty());
+}
+
+#[test]
+fn totp_survives_restart_and_backup_without_disclosing_the_key() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("vault.sqlite");
+    let backup = dir.path().join("vault.xvbackup");
+    let target = dir.path().join("restored.sqlite");
+    let mut vault = Vault::create(&path, MASTER).unwrap();
+    let mut alice = login(ALICE);
+    alice.totp = Some(format!("otpauth://totp/Demo?secret={TOTP_SECRET}&digits=8"));
+    let id = vault.save(alice).unwrap();
+    let other = vault.save(login(BOB)).unwrap();
+    vault.backup(&backup).unwrap();
+    vault.change_password(MASTER, NEW_MASTER).unwrap();
+    drop(vault);
+
+    for vault in [
+        Vault::unlock(&path, NEW_MASTER).unwrap(),
+        Vault::restore(&backup, &target, MASTER).unwrap(),
+    ] {
+        assert!(vault.search(TOTP_SECRET).is_empty());
+        let summary = serde_json::to_value(&vault.search(ALICE)[0]).unwrap();
+        let detail = serde_json::to_value(vault.detail(&id).unwrap()).unwrap();
+        let code = vault.totp(&id, 59).unwrap();
+        assert_eq!(code.code, "94287082");
+        assert_eq!(code.expires_at, 60);
+        assert_eq!(code.period, 30);
+        assert!(!vault.detail(&other).unwrap().has_totp);
+        assert!(vault.totp(&other, 59).is_err());
+        assert!(summary.get("hasTotp").is_none());
+        assert_eq!(detail["hasTotp"], true);
+        assert_eq!(detail["username"], ALICE);
+        for payload in [summary, detail] {
+            assert!(payload.get("totp").is_none());
+            assert!(!payload.to_string().contains(TOTP_SECRET));
+            assert!(!payload.to_string().contains(&code.code));
+        }
+        assert!(!serde_json::to_string(&code).unwrap().contains(TOTP_SECRET));
+        check_files(dir.path());
+    }
+}
+
+#[test]
+fn totp_edit_preserves_replaces_or_explicitly_removes_the_key() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("vault.sqlite");
+    let mut vault = Vault::create(&path, MASTER).unwrap();
+    let id = vault.save(login(ALICE)).unwrap();
+    let edit = |totp: Option<&str>| {
+        let mut entry = login(ALICE);
+        entry.id = Some(id.clone());
+        entry.password = None;
+        entry.totp = totp.map(str::to_owned);
+        entry
+    };
+    vault.save(edit(Some(TOTP_SECRET))).unwrap();
+    assert_eq!(vault.totp(&id, 59).unwrap().code, "287082");
+
+    let mut favorite = edit(None);
+    favorite.favorite = false;
+    vault.save(favorite).unwrap();
+    assert!(!vault.detail(&id).unwrap().favorite);
+    let mut change = edit(None);
+    change.password = Some("updated-demo-password".into());
+    vault.save(change).unwrap();
+    assert_eq!(vault.totp(&id, 59).unwrap().code, "287082");
+
+    let mut invalid = edit(Some("invalid-secret-123"));
+    invalid.password = Some("must-not-be-saved".into());
+    let error = vault.save(invalid).unwrap_err();
+    assert!(!error.to_string().contains("invalid-secret-123"));
+    assert_eq!(vault.totp(&id, 59).unwrap().code, "287082");
+    assert!(vault.password(&id).unwrap().as_str() == "updated-demo-password");
+
+    vault.save(edit(Some(NEW_TOTP))).unwrap();
+    drop(vault);
+    let mut vault = Vault::unlock(&path, MASTER).unwrap();
+    assert_ne!(vault.totp(&id, 59).unwrap().code, "287082");
+    check_files(dir.path());
+
+    vault.save(edit(Some(""))).unwrap();
+    drop(vault);
+    let mut vault = Vault::unlock(&path, MASTER).unwrap();
+    assert!(!vault.detail(&id).unwrap().has_totp);
+    assert!(vault.totp(&id, 59).is_err());
+    assert!(vault.password(&id).unwrap().as_str() == "updated-demo-password");
+    vault.save(edit(Some(TOTP_SECRET))).unwrap();
+    vault.delete(&id).unwrap();
+    assert!(vault.totp(&id, 59).is_err());
 }
 
 #[test]

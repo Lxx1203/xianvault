@@ -1,5 +1,5 @@
 import { useEffect, useEffectEvent, useRef, useState, type FormEvent } from "react";
-import { Eye, EyeOff, KeyRound, RefreshCw, Star, WandSparkles, X } from "lucide-react";
+import { Eye, EyeOff, KeyRound, RefreshCw, ShieldCheck, Star, WandSparkles, X } from "lucide-react";
 import type { Detail, EntryInput, GeneratorOptions, WorkspaceProps } from "@xianvault/types";
 import { usePasswordVisibility } from "./usePasswordVisibility";
 import "./WorkspaceEditor.css";
@@ -22,9 +22,9 @@ const choices = [
   ["excludeAmbiguous", "排除易混字符"],
 ] as const;
 
-function Visibility({ visible, toggle }: { visible: boolean; toggle: () => void }) {
+function Visibility({ visible, toggle, name = "密码" }: { visible: boolean; toggle: () => void; name?: string }) {
   const Icon = visible ? EyeOff : Eye;
-  const label = visible ? "隐藏密码" : "显示密码";
+  const label = (visible ? "隐藏" : "显示") + name;
   return (
     <button className="icon-btn" type="button" onClick={toggle} aria-label={label} title={label}>
       <Icon size={16} />
@@ -116,8 +116,13 @@ export function WorkspaceEditor({ entry, defaults, categories, tags, onGenerate,
   const dialog = useRef<HTMLDialogElement>(null);
   const title = useRef<HTMLInputElement>(null);
   const password = useRef<HTMLInputElement>(null);
+  const totpInput = useRef<HTMLInputElement>(null);
+  const [totpAction, setTotpAction] = useState<"keep" | "replace" | "remove">("keep");
+  const [showKey, setShowKey] = usePasswordVisibility();
+  const { hasTotp, ...initial } = entry ?? { hasTotp: false };
+  const editingKey = !hasTotp || totpAction === "replace";
   const [draft, setDraft] = useState({
-    title: "", url: "", username: "", notes: "", id: null, ...defaults, ...entry, password: "",
+    title: "", url: "", username: "", notes: "", id: null, ...defaults, ...initial, password: "",
   });
   const [tagInput, setTagInput] = useState("");
   const [visible, setVisible] = usePasswordVisibility();
@@ -161,9 +166,19 @@ export function WorkspaceEditor({ entry, defaults, categories, tags, onGenerate,
     }
     const names = mergedTags();
     if (!names) return;
+    const key = totpInput.current?.value.trim();
+    if (!key && (totpAction === "replace" || totpInput.current?.value)) {
+      setError("请输入动态验证码密钥或 otpauth 链接");
+      totpInput.current?.focus();
+      return;
+    }
     setSaving(true);
     try {
-      await onSave({ ...draft, tags: names, password: draft.password || null });
+      // 原密钥不回传到编辑器，仅显式移除时才发送空字符串。
+      await onSave({
+        ...draft, tags: names, password: draft.password || null,
+        totp: totpAction === "remove" ? "" : key || null,
+      });
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "无法保存登录信息");
       setSaving(false);
@@ -221,6 +236,42 @@ export function WorkspaceEditor({ entry, defaults, categories, tags, onGenerate,
               password.current?.focus();
             }} />}
           </div>
+          <label htmlFor={editingKey ? "we-totp" : undefined}>验证码</label>
+          {editingKey ? (
+            <div>
+              <div className="we-row">
+                <div className="we-secret">
+                  <input id="we-totp" className="input" ref={totpInput} aria-label="动态验证码密钥"
+                    aria-describedby="we-totp-hint" type={showKey ? "text" : "password"}
+                    autoFocus={totpAction === "replace"} autoComplete="off" autoCorrect="off"
+                    placeholder={hasTotp ? "粘贴新密钥或 otpauth:// 链接" : "粘贴 Base32 密钥或 otpauth:// 链接（可选）"} />
+                  <Visibility name="密钥" visible={showKey} toggle={() => setShowKey(!showKey)} />
+                </div>
+                {hasTotp && (
+                  <button className="btn" type="button" onClick={() => {
+                    setShowKey(false);
+                    setTotpAction("keep");
+                    setError("");
+                  }}>取消更换</button>
+                )}
+              </div>
+              <p className="we-totp-hint" id="we-totp-hint">
+                TOTP 默认 6 位，每 30 秒更新。{!hasTotp && "添加后，不支持 TOTP 的旧版将无法打开此库。"}
+              </p>
+            </div>
+          ) : totpAction === "remove" ? (
+            <div className="we-row we-totp">
+              <span role="status" className="error">保存后将移除密钥，请先确认有其他登录方式。</span>
+              <button className="btn" type="button" onClick={() => setTotpAction("keep")}>撤销移除</button>
+            </div>
+          ) : (
+            <div className="we-row we-totp">
+              <span><ShieldCheck size={16} />已设置 TOTP</span>
+              <button className="btn" type="button" onClick={() => setTotpAction("replace")}>更换密钥</button>
+              <button className="btn ghost" type="button" aria-label="移除动态验证码"
+                onClick={() => setTotpAction("remove")}>移除</button>
+            </div>
+          )}
           <label htmlFor="we-category">分类</label>
           <div>
             <input className="input" {...field("category")} maxLength={128}

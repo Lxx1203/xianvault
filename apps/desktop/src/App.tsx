@@ -195,6 +195,7 @@ function VaultScreen({ screen, call, onLock, onOpen, onUnlock, quickUnlock, onQu
         query={query} onQuery={text => { setFiltered([]); setQuery(text); }}
         onDetail={id => call("detail", { id })}
         onReveal={id => call("reveal", { id })}
+        onTotp={id => call("totp", { id })}
         onCopy={async (id, field) => { await call("copy", { id, field }); }}
         onSave={async input => {
           const saved = await call("save", { input });

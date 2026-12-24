@@ -75,6 +75,29 @@
   top: calc(50% - 16px);
 }
 
+.we-totp-hint {
+  margin-top: 5px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.we-totp {
+  min-height: 38px;
+  font-size: 13px;
+  color: var(--accent);
+}
+
+.we-totp span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-right: auto;
+}
+
+.we-totp .btn.ghost {
+  color: var(--danger);
+}
+
 .we-row .we-wand {
   color: var(--accent);
   background: var(--accent-soft);

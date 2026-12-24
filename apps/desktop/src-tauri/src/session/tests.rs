@@ -62,6 +62,8 @@ fn expired_and_replaced_sessions_cannot_read_or_change_credentials() {
         json!({"action":"search","query":""}),
         json!({"action":"detail","id":saved["id"]}),
         json!({"action":"copy","field":"password","id":saved["id"]}),
+        json!({"action":"totp","id":saved["id"]}),
+        json!({"action":"copy","field":"totp","id":saved["id"]}),
         json!({"action":"delete","id":saved["id"]}),
     ] {
         assert_eq!(
@@ -82,6 +84,46 @@ fn expired_and_replaced_sessions_cannot_read_or_change_credentials() {
     assert_eq!(s.tick(), Some(next));
     assert!(s.tick().is_none());
     assert!(send(&mut s, next, reveal, None).is_err());
+}
+
+#[test]
+fn totp_is_scoped_to_the_active_session_and_refresh_does_not_reset_idle_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Session::new(Library::new(dir.path().to_owned()).unwrap());
+    let epoch = create(&mut s);
+    let secret = "JBSWY3DPEHPK3PXP";
+    let save = json!({"action":"save","input":{
+        "title":"示例","url":"","username":"","password":"example credential",
+        "notes":"","category":"","tags":[],"favorite":false,"totp":secret
+    }});
+    let saved = send(&mut s, epoch, save, None).unwrap();
+    assert!(!saved.to_string().contains(secret));
+    assert!(saved["entries"][0].get("hasTotp").is_none());
+    let id = &saved["id"];
+    let detail = send(&mut s, epoch, json!({"action":"detail","id":id}), None).unwrap();
+    assert_eq!(detail["hasTotp"], true);
+    assert!(detail.get("totp").is_none());
+    assert!(!detail.to_string().contains(secret));
+    let read = json!({"action":"totp","id":id});
+    let copy = json!({"action":"copy","field":"totp","id":id});
+    s.last_activity.clock -= Duration::from_secs(250);
+    let before = unix_seconds().unwrap();
+    let result = send(&mut s, epoch, read.clone(), None).unwrap();
+    assert_eq!(result.as_object().unwrap().len(), 3);
+    let code = result["code"].as_str().unwrap();
+    assert!(code.len() == 6 && code.bytes().all(|b| b.is_ascii_digit()));
+    assert_eq!(result["period"], 30);
+    let expiry = result["expiresAt"].as_u64().unwrap();
+    assert!(expiry > before && expiry <= unix_seconds().unwrap() + 30);
+    s.last_activity.clock -= Duration::from_secs(50);
+    assert_eq!(
+        send(&mut s, epoch, read.clone(), None).unwrap_err(),
+        EXPIRED
+    );
+    let locked = s.epoch;
+    for request in [read, copy] {
+        assert_eq!(send(&mut s, locked, request, None).unwrap_err(), EXPIRED);
+    }
 }
 
 #[test]
@@ -123,6 +165,8 @@ fn parameters_do_not_grant_filesystem_access() {
         json!({"action":"unlockTouchId","name":ORIGINAL,"key":[0,0]}),
         json!({"action":"enableTouchId","password":MASTER,"handle":[1,2,3]}),
         json!({"action":"copy","id":"id","field":"notes"}),
+        json!({"action":"totp","id":"id","time":1234567890}),
+        json!({"action":"copy","id":"id","field":"totp","code":"123456"}),
         json!({"action":"configure","preferences":{"idleMinutes":1,"clipboardSeconds":0,"theme":"invalid"}}),
     ] {
         assert!(serde_json::from_value::<Request>(request).is_err());

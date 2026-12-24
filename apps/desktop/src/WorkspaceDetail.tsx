@@ -2,7 +2,8 @@ import { useEffect, useEffectEvent, useRef, useState } from "react";
 import {
   Copy, Eye, EyeOff, Folder, KeyRound, Pencil, Star, Trash2,
 } from "lucide-react";
-import type { Detail, WorkspaceProps } from "@xianvault/types";
+import type { CopyField, Detail, WorkspaceProps } from "@xianvault/types";
+import { TotpField } from "./TotpField";
 
 // 直接用标题生成图标，避免向第三方图标服务透露站点。
 export function Avatar({ title }: { title: string }) {
@@ -11,13 +12,13 @@ export function Avatar({ title }: { title: string }) {
   return <span aria-hidden="true" className={`ws-avatar ws-avatar-${tone}`}>{initial}</span>;
 }
 
-interface DetailProps extends Pick<WorkspaceProps, "onDetail" | "onReveal"> {
+interface DetailProps extends Pick<WorkspaceProps, "onDetail" | "onReveal" | "onTotp"> {
   id: string;
   modifier: string;
   modal: boolean;
   deleting: boolean;
   setDeleting: (value: boolean) => void;
-  onCopy: (field: "username" | "password") => void;
+  onCopy: (field: CopyField) => void;
   onEdit: (entry: Detail) => void;
   onFavorite: (entry: Detail) => Promise<void>;
   onDelete: () => Promise<void>;
@@ -26,7 +27,7 @@ interface DetailProps extends Pick<WorkspaceProps, "onDetail" | "onReveal"> {
 
 export function WorkspaceDetail({
   id, onDetail, modifier, onEdit, modal, deleting, setDeleting,
-  onCopy, onFavorite, onDelete, onReveal, onError,
+  onCopy, onFavorite, onDelete, onReveal, onTotp, onError,
 }: DetailProps) {
   const [detail, setDetail] = useState<Detail | null>(null);
   const [error, setError] = useState("");
@@ -154,6 +155,9 @@ export function WorkspaceDetail({
               </button>
             </dd>
           </div>
+          {detail.hasTotp && (
+            <TotpField id={id} modal={modal} onTotp={onTotp} onCopy={() => onCopy("totp")} />
+          )}
           {detail.url && (
             <div>
               <dt>网址</dt>
