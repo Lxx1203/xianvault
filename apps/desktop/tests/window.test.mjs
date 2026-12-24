@@ -42,6 +42,7 @@ const token = code => ({ code, period: 30, expiresAt: (Math.floor(Date.now() / 3
 
 async function mount(t, {
   available = false, enabled = false, pending, totp, backup, verifyBackup, purge, vaults = [vaultName],
+  preferences = { theme: "light", idleMinutes: 5, clipboardSeconds: 30 }, configure,
 } = {}) {
   const calls = [];
   const opened = [];
@@ -56,15 +57,21 @@ async function mount(t, {
   function status() {
     return {
       session: ++epoch, vaultName: activeVault, vaults,
-      preferences: { theme: "light", idleMinutes: 5, clipboardSeconds: 30 },
+      preferences: { ...preferences },
     };
   }
   mockWindows("main");
-  mockIPC((command, args) => {
+  mockIPC(async (command, args) => {
     const action = command === "vault" ? args.request.action : command;
     calls.push(action);
     switch (action) {
       case "lock": return status();
+      case "configure": {
+        const next = { ...args.request.preferences };
+        await configure?.(next);
+        preferences = next;
+        return true;
+      }
       case "quick_shortcut": return null;
       case "open_quick": opened.push(args); return;
       case "touchIdStatus": return { available, enabled };
@@ -123,6 +130,104 @@ async function mount(t, {
 async function unlock() {
   get("input[name=password]").value = "test-only password";
   await click(get("button[type=submit]"));
+}
+
+test("网页预览只记住主题，重新打开时不保留密码输入", async t => {
+  globalThis.isTauri = false;
+  const root = createRoot(document.body);
+  t.after(async () => {
+    await act(async () => root.unmount());
+    window.localStorage.clear();
+    globalThis.isTauri = true;
+  });
+  const render = key => act(async () => root.render(createElement(App, { key })));
+  await render(1);
+  await type("input[name=password]", "test-only password");
+  await click(button("切换到深色主题"));
+  assert.equal(window.localStorage.length, 1);
+  assert.equal(window.localStorage.getItem(window.localStorage.key(0)), "dark");
+  await render(2);
+  assert.equal(document.documentElement.dataset.theme, "dark");
+  assert.equal(get("input[name=password]").value, "");
+  await click(button("切换到浅色主题"));
+  assert.equal(document.documentElement.dataset.theme, "light");
+});
+
+test("解锁页、设置和侧栏同步并持久化主题，保留密码输入、当前条目和其他偏好", async t => {
+  const changes = [];
+  const light = { theme: "light", idleMinutes: 15, clipboardSeconds: 60 };
+  const dark = { ...light, theme: "dark" };
+  await mount(t, { preferences: light, configure: value => changes.push(value) });
+  const checkSettings = theme => {
+    assert.equal(document.documentElement.dataset.theme, theme);
+    assert.equal(button("浅色").getAttribute("aria-pressed"), String(theme === "light"));
+    assert.equal(button("深色").getAttribute("aria-pressed"), String(theme === "dark"));
+  };
+
+  await type("input[name=password]", "test-only password");
+  await click(button("切换到深色主题"));
+  assert.equal(get("input[name=password]").value, "test-only password");
+  assert.equal(document.documentElement.dataset.theme, "dark");
+  assert.ok(button("切换到浅色主题"));
+  await click(button("解锁密码库"));
+
+  await click(document.querySelectorAll('[role="option"]')[1]);
+  await click(button("设置"));
+  checkSettings("dark");
+  await click(button("深色"));
+  await click(button("浅色"));
+  checkSettings("light");
+  await click(button("关闭设置"));
+  assert.match(get('[role="option"][aria-selected="true"]').textContent, /work/);
+
+  assert.ok(button("切换到深色主题")?.closest("aside"));
+  await click(button("切换到深色主题"));
+  assert.ok(button("切换到浅色主题")?.closest("aside"));
+  assert.match(get('[role="option"][aria-selected="true"]').textContent, /work/);
+  await click(button("设置"));
+  checkSettings("dark");
+  await click(button("关闭设置"));
+
+  await click(button("锁定"));
+  assert.equal(document.documentElement.dataset.theme, "dark");
+  assert.ok(button("切换到浅色主题"));
+  await unlock();
+  assert.equal(document.documentElement.dataset.theme, "dark");
+  assert.ok(button("切换到浅色主题")?.closest("aside"));
+  await click(button("切换到浅色主题"));
+  assert.equal(document.documentElement.dataset.theme, "light");
+  assert.deepEqual(changes, [dark, light, dark, light]);
+});
+
+for (const source of ["解锁页", "侧栏", "设置"]) {
+  test(`${source}切换主题保存中不重复请求，失败保留原主题并提示，允许重试`, async t => {
+    let pending = Promise.withResolvers();
+    const { calls } = await mount(t, { configure: () => pending?.promise });
+    if (source !== "解锁页") await unlock();
+    if (source === "设置") await click(button("设置"));
+    const toDark = () => button(source === "设置" ? "深色" : "切换到深色主题");
+    const requests = () => calls.filter(action => action === "configure").length;
+
+    assert.ok(toDark());
+    await click(toDark());
+    assert.equal(requests(), 1);
+    assert.equal(document.documentElement.dataset.theme, "dark");
+    if (source === "侧栏") {
+      assert.equal(button("设置").disabled, true);
+      assert.equal(button("锁定").disabled, false);
+    }
+    await click(toDark() ?? button("切换到浅色主题"));
+    assert.equal(requests(), 1);
+    await act(async () => pending.reject("主题保存失败"));
+    assert.equal(document.documentElement.dataset.theme, "light");
+    assert.match(get('[role="alert"]').textContent, /主题保存失败/);
+
+    pending = null;
+    await click(toDark());
+    assert.equal(requests(), 2);
+    assert.equal(document.documentElement.dataset.theme, "dark");
+    assert.equal(get('[role="alert"]'), null);
+  });
 }
 
 test("侧栏和设置不显示密码库文件名，切换密码库仍使用完整文件名", async t => {

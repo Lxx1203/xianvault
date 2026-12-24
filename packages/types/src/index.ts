@@ -59,7 +59,13 @@ export interface GeneratorOptions {
   excludeAmbiguous: boolean;
 }
 
-export interface WorkspaceProps {
+interface ThemeProps {
+  theme: Theme;
+  onTheme: (theme: Theme) => void;
+  themePending?: boolean;
+}
+
+export interface WorkspaceProps extends ThemeProps {
   entries: Summary[];
   trashCount: number;
   query: string;
@@ -98,14 +104,12 @@ interface BackupActions {
   onRestore: (password: string) => Promise<boolean>;
 }
 
-export interface AccessProps extends BackupActions {
+export interface AccessProps extends BackupActions, ThemeProps {
   onCancelQuick?: () => void;
   touchId?: Pick<TouchId, "status" | "unlock">;
   vaults: string[];
   onSwitch: (vaultName: string) => void;
   vaultName: string | null;
-  theme: Theme;
-  onTheme: (theme: Theme) => void;
   onCreate: (password: string) => Promise<void>;
   onUnlock: (password: string) => Promise<void>;
 }

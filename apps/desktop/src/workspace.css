@@ -65,7 +65,7 @@
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
-.ws-nav button:hover, .ws-tools .btn:hover { background: color-mix(in srgb, var(--text) 5%, transparent); }
+.ws-nav button:hover, .ws-tools button:enabled:hover { background: color-mix(in srgb, var(--text) 5%, transparent); }
 .ws-nav button[aria-current="true"] {
   color: var(--accent);
   background: color-mix(in srgb, var(--accent) 12%, var(--sidebar));
@@ -81,11 +81,13 @@
 .ws-tools {
   border-top: 1px solid var(--line);
   display: flex;
+  align-items: center;
   justify-content: space-between;
+  gap: 6px;
   padding: 12px;
 }
-.ws-tools .btn { padding: 0 10px; color: var(--text); }
-.ws-quick { margin: 0 12px 10px; justify-content: flex-start; padding: 0 10px; }
+.ws-tools .btn { flex: 0 1 72px; gap: 5px; padding: 0; color: var(--text); }
+.ws-quick { margin: 0 12px 10px; justify-content: flex-start; gap: 4px; padding: 0 8px; }
 .ws-quick kbd { margin-left: auto; padding: 0 4px; font-size: 10px; }
 .ws-list-top { padding: 23px 20px 16px; }
 .ws-list-title {

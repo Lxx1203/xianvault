@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::{mem, sync::Mutex};
 use tauri::{
     AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
-    async_runtime::spawn_blocking,
+    async_runtime::spawn_blocking, window::Color,
 };
 use tauri_plugin_global_shortcut::{Builder, GlobalShortcut, ShortcutState};
 use vault_core::Summary;
@@ -113,17 +113,42 @@ pub fn dismiss(app: &AppHandle, epoch: u32) {
     }
 }
 
+fn prepare_open(s: &mut Session, epoch: u32) -> Result<(&'static str, Color), String> {
+    s.execute(epoch, Request::Activity, None)?;
+    // WebView 加载前的窗口底色与 @xianvault/ui 的 --bg 保持一致。
+    Ok(match s.theme() {
+        Theme::Light => ("light", Color(255, 255, 255, 255)),
+        Theme::Dark => ("dark", Color(0x1a, 0x24, 0x24, 255)),
+    })
+}
+
 fn show(app: &AppHandle, epoch: u32) -> Result<(), String> {
     // 连按快捷键时复用同一个窗口，不在创建 WebView 期间占用密码库。
     static OPENING: Mutex<()> = Mutex::new(());
     let _opening = OPENING.lock().map_err(|_| OPEN_ERROR)?;
-    with_session(app, |s| s.execute(epoch, Request::Activity, None))?;
+    let (theme, background) = with_session(app, |s| prepare_open(s, epoch))?;
     let name = label(epoch);
     if let Some(window) = app.get_webview_window(&name) {
         return window.set_focus().map_err(|_| OPEN_ERROR.into());
     }
     let window = WebviewWindowBuilder::new(app, name, WebviewUrl::App("index.html".into()))
         .title("XianVault · 快捷搜索")
+        .background_color(background)
+        // 初始化脚本可能早于 <html>。根节点一出现就设置主题，不等首次搜索返回。
+        .initialization_script(format!(
+            r#"
+            (() => {{
+                const apply = () => document.documentElement.dataset.theme = "{theme}";
+                if (document.documentElement) return apply();
+                const observer = new MutationObserver(() => {{
+                    if (!document.documentElement) return;
+                    observer.disconnect();
+                    apply();
+                }});
+                observer.observe(document, {{ childList: true }});
+            }})();
+        "#
+        ))
         .inner_size(580.0, 414.0)
         .center()
         .decorations(false)
@@ -261,7 +286,7 @@ pub async fn close_quick(window: WebviewWindow) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::library::{Library, ORIGINAL};
+    use crate::library::{Library, ORIGINAL, Preferences};
     use serde_json::{Value, json};
     use tauri_plugin_global_shortcut::{Code, Modifiers, Shortcut};
 
@@ -302,6 +327,57 @@ mod tests {
         ] {
             assert!(serde_json::from_value::<QuickRequest>(request).is_err());
         }
+    }
+
+    #[test]
+    fn quick_window_and_results_use_the_saved_theme_after_reopening() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = || Session::new(Library::new(dir.path().to_owned()).unwrap());
+        let master = || Zeroizing::new(String::from("test master password"));
+        let configure = |s: &mut Session, theme| {
+            let preferences = Preferences {
+                theme,
+                ..Preferences::default()
+            };
+            s.execute(
+                s.active_epoch().unwrap(),
+                Request::Configure { preferences },
+                None,
+            )
+            .unwrap();
+        };
+        let mut s = open();
+        let status = s.reset().unwrap();
+        s.execute(status.session, Request::Create { password: master() }, None)
+            .unwrap();
+        configure(&mut s, Theme::Dark);
+        drop(s);
+
+        let mut s = open();
+        let status = s.reset().unwrap();
+        assert!(matches!(status.preferences.theme, Theme::Dark));
+        assert!(prepare_open(&mut s, status.session).is_err());
+        s.execute(
+            status.session,
+            Request::Unlock {
+                name: ORIGINAL.to_owned(),
+                password: master(),
+            },
+            None,
+        )
+        .unwrap();
+        let epoch = s.active_epoch().unwrap();
+        let check = |s: &mut Session, theme, background| {
+            assert_eq!(prepare_open(s, epoch).unwrap(), (theme, background));
+            let search = QuickRequest::Search {
+                query: String::new().into(),
+            };
+            let reply = serde_json::to_value(execute(s, epoch, search).unwrap()).unwrap();
+            assert_eq!(reply["theme"], theme);
+        };
+        check(&mut s, "dark", Color(0x1a, 0x24, 0x24, 255));
+        configure(&mut s, Theme::Light);
+        check(&mut s, "light", Color(255, 255, 255, 255));
     }
 
     #[test]

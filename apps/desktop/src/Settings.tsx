@@ -120,7 +120,7 @@ export function Settings({
               <div className="settings-theme" role="group" aria-label="主题">
                 {(["light", "dark"] as const).map(theme => (
                   <button key={theme} className="btn" aria-pressed={preferences.theme === theme}
-                    disabled={busy} onClick={() => update({ theme })}>
+                    disabled={busy} onClick={() => { if (preferences.theme !== theme) update({ theme }); }}>
                     {theme === "light" ? <Sun size={17} /> : <Moon size={17} />}
                     {theme === "light" ? "浅色" : "深色"}
                   </button>

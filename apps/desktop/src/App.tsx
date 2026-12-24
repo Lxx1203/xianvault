@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import type { Preferences, Summary } from "@xianvault/types";
+import type { Preferences, Summary, Theme } from "@xianvault/types";
 import { Logo } from "@xianvault/ui";
 import { useActivity } from "./useActivity";
 import { Access } from "./Access";
@@ -13,6 +13,12 @@ import { touchIdFor } from "./touchId";
 import "./app.css";
 
 type Screen = Opened | { status: Status; entries?: undefined };
+
+function useDocumentTheme(theme: Theme) {
+  useLayoutEffect(() => {
+    document.documentElement.dataset.theme = theme;
+  }, [theme]);
+}
 
 export function App() {
   return isTauri() && getCurrentWindow().label === "main" ? <MainWindow /> : <Preview />;
@@ -140,7 +146,9 @@ function VaultScreen({ screen, call, onLock, onOpen, onUnlock, quickUnlock, onQu
   const [entries, setEntries] = useState(screen.entries);
   const [trashCount, setTrashCount] = useState(screen.entries ? screen.trashCount : 0);
   const [lastBackup, setLastBackup] = useState(screen.entries ? screen.lastBackup : null);
-  const [preferences, setPreferences] = useState(screen.status.preferences);
+  const [savedPreferences, setSavedPreferences] = useState(screen.status.preferences);
+  const [pendingTheme, setPendingTheme] = useState<Theme>();
+  const preferences = pendingTheme ? { ...savedPreferences, theme: pendingTheme } : savedPreferences;
   const [name, setName] = useState(screen.status.vaultName);
   const [settings, setSettings] = useState(false);
   const [shortcut, setShortcut] = useState<string | null>(null);
@@ -150,10 +158,7 @@ function VaultScreen({ screen, call, onLock, onOpen, onUnlock, quickUnlock, onQu
   const touchId = useMemo(() => touchIdFor(call, screen.status.vaults, name, onUnlock),
     [call, screen.status.vaults, name, onUnlock]);
 
-  useLayoutEffect(() => {
-    document.documentElement.dataset.theme = preferences.theme;
-  }, [preferences.theme]);
-
+  useDocumentTheme(preferences.theme);
   useActivity(!!entries, () => call("activity", {}));
 
   useEffect(() => {
@@ -193,9 +198,25 @@ function VaultScreen({ screen, call, onLock, onOpen, onUnlock, quickUnlock, onQu
   }
 
   async function configure(value: Preferences) {
-    await call("configure", { preferences: value });
-    setPreferences(value);
+    // 立即预览主题。保存失败时清除预览，恢复上次成功保存的外观。
+    if (value.theme !== savedPreferences.theme) setPendingTheme(value.theme);
+    try {
+      if (!await call("configure", { preferences: value })) throw new Error("无法保存设置，请重试。");
+      setSavedPreferences(value);
+    } finally {
+      setPendingTheme(undefined);
+    }
   }
+
+  const themeControl = {
+    theme: preferences.theme,
+    themePending: pendingTheme !== undefined,
+    onTheme(theme: Theme) {
+      if (pendingTheme || theme === savedPreferences.theme) return;
+      setError("");
+      void configure({ ...savedPreferences, theme }).catch((reason: Error) => setError(reason.message));
+    },
+  };
 
   async function restore(password: string) {
     const result = await call("restore", { password });
@@ -205,7 +226,7 @@ function VaultScreen({ screen, call, onLock, onOpen, onUnlock, quickUnlock, onQu
 
   return <>
     {entries && name ? (
-      <Workspace
+      <Workspace {...themeControl}
         entries={entries} matches={query ? filtered : entries}
         query={query} onQuery={text => { setFiltered([]); setQuery(text); }}
         onDetail={id => call("detail", { id })}
@@ -226,13 +247,9 @@ function VaultScreen({ screen, call, onLock, onOpen, onUnlock, quickUnlock, onQu
         shortcut={shortcut} onQuick={() => onQuick(screen.status.session)}
       />
     ) : (
-      <Access touchId={touchId}
+      <Access {...themeControl} touchId={touchId}
         onCancelQuick={quickUnlock && name ? () => onQuick(null) : undefined}
         vaultName={name} vaults={screen.status.vaults} onSwitch={setName}
-        theme={preferences.theme}
-        onTheme={theme => {
-          void configure({ ...preferences, theme }).catch((reason: Error) => setError(reason.message));
-        }}
         onCreate={async password => onOpen(await call("create", { password }))}
         onUnlock={async password => {
           if (!name || !screen.status.vaults.includes(name)) throw new Error("请选择现有的密码库。");
@@ -255,13 +272,31 @@ function VaultScreen({ screen, call, onLock, onOpen, onUnlock, quickUnlock, onQu
   </>;
 }
 
-// The Vite-only preview cannot access the Rust process. Never store credentials in the browser.
+// 网页预览无法访问 Rust，仅在浏览器中记住主题。
+const previewThemeKey = "xianvault.preview.theme";
+
 function Preview() {
-  const [theme, setTheme] = useState<Preferences["theme"]>("light");
-  useLayoutEffect(() => { document.documentElement.dataset.theme = theme; }, [theme]);
+  const [theme, setTheme] = useState<Theme>(() => {
+    try {
+      return window.localStorage.getItem(previewThemeKey) === "dark" ? "dark" : "light";
+    } catch {
+      return "light";
+    }
+  });
+  useDocumentTheme(theme);
+
+  function changeTheme(value: Theme) {
+    setTheme(value);
+    try {
+      window.localStorage.setItem(previewThemeKey, value);
+    } catch {
+      // 浏览器禁用存储时，仍可在本页切换。
+    }
+  }
+
   const unavailable = async (): Promise<never> => { throw new Error("请在桌面应用中操作。"); };
   return <>
-    <Access vaultName={null} vaults={[]} onSwitch={() => {}} theme={theme} onTheme={setTheme}
+    <Access vaultName={null} vaults={[]} onSwitch={() => {}} theme={theme} onTheme={changeTheme}
       onCreate={unavailable} onUnlock={unavailable} onRestore={unavailable} onVerifyBackup={unavailable} />
     <p className="app-alert">网页预览仅展示界面，请运行 pnpm dev 使用桌面密码库。</p>
   </>;
