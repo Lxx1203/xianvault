@@ -1,8 +1,8 @@
 //! SQLite 只接收受保护的库头、随机记录标识、密文和可选的设备授权。业务字段的认证由 vault-core 负责。
 
 use rusqlite::{
-    Connection, OpenFlags, Params, Transaction, TransactionBehavior, config::DbConfig,
-    limits::Limit, params, types::ValueRef,
+    Connection, OpenFlags, OptionalExtension, Params, Transaction, TransactionBehavior,
+    config::DbConfig, limits::Limit, params, types::ValueRef,
 };
 use std::io::ErrorKind;
 use std::path::Path;
@@ -148,11 +148,25 @@ fn revoke_device_unlock(tx: &Transaction<'_>) -> Result<()> {
     Ok(())
 }
 
+fn seal_object(tx: &Transaction<'_>) -> Result<Option<String>> {
+    Ok(tx
+        .query_row(
+            "SELECT type FROM sqlite_schema
+             WHERE name = 'record_integrity' COLLATE NOCASE AND type IN ('table', 'view')",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
 // 可选的本地校验表，保持 v1 库头、条目和备份不变。缺表可能是旧库或校验数据被移除。
 // 表存在但不可读或行异常时，返回无效封装，使上层仍能展示逐条认证通过的数据并报警。
 fn read_seal(tx: &Transaction<'_>) -> Result<Option<Vec<u8>>> {
-    if !tx.table_exists(None, "record_integrity")? {
-        return Ok(None);
+    match seal_object(tx)?.as_deref() {
+        None => return Ok(None),
+        Some("table") => {}
+        // 不查询同名视图，也不能把它当成缺少校验的旧库。
+        Some(_) => return Ok(Some(Vec::new())),
     }
     let seal = tx
         .query_row(
@@ -168,18 +182,25 @@ fn read_seal(tx: &Transaction<'_>) -> Result<Option<Vec<u8>>> {
     Ok(Some(seal))
 }
 
-fn write_seal(tx: &Transaction<'_>, seal: &[u8]) -> Result<()> {
+fn create_seal(tx: &Transaction<'_>, seal: &[u8]) -> Result<()> {
     check_size(seal.len(), MAX_SEAL_BYTES)?;
     tx.execute_batch(
-        "CREATE TABLE IF NOT EXISTS record_integrity (
+        "CREATE TABLE record_integrity (
              id INTEGER PRIMARY KEY CHECK(id = 1),
              seal BLOB NOT NULL
          ) STRICT;",
     )?;
-    if tx.execute(
-        "INSERT OR REPLACE INTO record_integrity (id, seal) VALUES (1, ?1)",
+    tx.execute(
+        "INSERT INTO record_integrity (id, seal) VALUES (1, ?1)",
         [seal],
-    )? != 1
+    )?;
+    Ok(())
+}
+
+// 普通写入只能更新已有校验行。缺失或异常时，连同本次条目操作一起回滚。
+fn write_seal(tx: &Transaction<'_>, seal: &[u8]) -> Result<()> {
+    check_size(seal.len(), MAX_SEAL_BYTES)?;
+    if tx.execute("UPDATE record_integrity SET seal = ?1 WHERE id = 1", [seal])? != 1
         || read_seal(tx)?.as_deref() != Some(seal)
     {
         return Err(Error::InvalidData);
@@ -232,7 +253,7 @@ impl Store {
             }
         }
         if let Some(seal) = seal {
-            write_seal(&tx, seal)?;
+            create_seal(&tx, seal)?;
         }
         tx.commit()?;
         db.close().map_err(|_| Error::Storage)?;
@@ -369,7 +390,14 @@ impl Store {
     /// 用户核对旧库或异常库后才单独建立校验。写锁与版本检查确保内容仍为已核对的快照。
     pub fn establish_seal(&mut self, seal: &[u8]) -> Result<()> {
         let tx = self.write_transaction()?;
-        write_seal(&tx, seal)?;
+        // DROP 同时移除附属触发器。只在用户确认后替换对象，不复用未知列或约束。
+        match seal_object(&tx)?.as_deref() {
+            Some("table") => tx.execute_batch("DROP TABLE record_integrity")?,
+            Some("view") => tx.execute_batch("DROP VIEW record_integrity")?,
+            None => {}
+            Some(_) => return Err(Error::InvalidData),
+        }
+        create_seal(&tx, seal)?;
         tx.commit()?;
         Ok(())
     }

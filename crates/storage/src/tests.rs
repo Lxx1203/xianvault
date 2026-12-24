@@ -17,7 +17,7 @@ fn writes_survive_reopen_and_invalid_updates_do_not_change_data() {
 
     let dir = tempdir().unwrap();
     let path = dir.path().join("测试库.sqlite");
-    let mut store = Store::create(&path, &fixture()).unwrap();
+    let mut store = Store::create_with_seal(&path, &fixture(), Some(&[9])).unwrap();
     store.insert("id-2", &[3; 55], &[1]).unwrap();
     store.delete("id-1", &[2]).unwrap();
     store.update("id-2", &[4; 56], &[3]).unwrap();
@@ -56,6 +56,55 @@ fn seal_and_records_roll_back_together_on_any_write_failure() {
     let (snapshot, seal) = Store::open(&path).unwrap().snapshot_with_seal().unwrap();
     assert_eq!(snapshot.records, fixture().records);
     assert_eq!(seal, Some(vec![5]));
+}
+
+#[test]
+fn record_writes_cannot_create_or_repair_the_seal() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("missing.sqlite");
+    let mut store = Store::create(&path, &fixture()).unwrap();
+    for schema in [
+        "",
+        "CREATE TABLE record_integrity (x INTEGER)",
+        "DROP TABLE record_integrity;
+         CREATE TABLE record_integrity (id INTEGER, seal BLOB);
+         INSERT INTO record_integrity VALUES (1, X'01'), (1, X'02');",
+        "DROP TABLE record_integrity; CREATE VIEW record_integrity AS SELECT 1 AS id",
+    ] {
+        store.db.execute_batch(schema).unwrap();
+        let before = fs::read(&path).unwrap();
+        assert!(store.insert("id-2", &[3], &[4]).is_err());
+        assert!(store.update("id-1", &[3], &[4]).is_err());
+        assert!(store.delete("id-1", &[4]).is_err());
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+}
+
+#[test]
+fn failed_seal_rebuild_restores_original_table_rows_and_triggers() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("rebuild.sqlite");
+    let mut store = Store::create(&path, &fixture()).unwrap();
+    store.db.busy_timeout(Duration::ZERO).unwrap();
+    store
+        .db
+        .execute_batch(
+            "CREATE TABLE record_integrity (x INTEGER);
+             INSERT INTO record_integrity VALUES (42);
+             CREATE TRIGGER attached AFTER INSERT ON record_integrity BEGIN SELECT 1; END;",
+        )
+        .unwrap();
+    let before = fs::read(&path).unwrap();
+    // 保持读锁，直到删除原表、重建及写入均已执行，令 COMMIT 失败。
+    let reader = Store::open(&path).unwrap();
+    let read = reader.read_transaction().unwrap();
+    assert_eq!(read_seal(&read).unwrap(), Some(vec![]));
+    assert_eq!(store.establish_seal(&[1]), Err(Error::Conflict));
+    read.commit().unwrap();
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_eq!(reader.snapshot_with_seal().unwrap().1, Some(vec![]));
+    store.establish_seal(&[1]).unwrap();
+    assert_eq!(store.snapshot_with_seal().unwrap().1, Some(vec![1]));
 }
 
 #[test]

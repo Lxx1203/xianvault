@@ -561,6 +561,83 @@ fn legacy_and_stripped_v1_vaults_require_explicit_confirmation() {
     }
 }
 
+fn check_integrity_repair(schema: &str) {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("repair.sqlite");
+    let backup = dir.path().join("repaired.xvbackup");
+    let mut vault = Vault::create(&path, MASTER).unwrap();
+    let id = vault.save(login(ALICE)).unwrap();
+    drop(vault);
+    let original = Store::open(&path).unwrap().snapshot().unwrap();
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let table_definition = || {
+        db.query_row(
+            "SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'record_integrity'",
+            [],
+            |row| row.get::<_, String>(0),
+        )
+        .unwrap()
+    };
+    let standard = table_definition();
+    db.execute_batch("DROP TABLE record_integrity").unwrap();
+    db.execute_batch(schema).unwrap();
+
+    let mut vault = Vault::unlock(&path, MASTER).unwrap();
+    assert_eq!(vault.integrity_warning(), Some(IntegrityWarning::Mismatch));
+    assert_eq!(vault.detail(&id).unwrap().username, ALICE);
+    assert!(vault.save(login(BOB)).is_err());
+    assert!(vault.delete(&id).is_err());
+    assert!(vault.backup(&backup).is_err());
+
+    vault.confirm_records().unwrap();
+    assert_eq!(vault.integrity_warning(), None);
+    let repaired = Store::open(&path).unwrap().snapshot().unwrap();
+    assert_eq!(repaired.header, original.header);
+    assert_eq!(repaired.records, original.records);
+    assert_eq!(table_definition(), standard);
+    let triggers: i64 = db
+        .query_row(
+            "SELECT count(*) FROM sqlite_schema WHERE type = 'trigger' AND name = 'attached'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(triggers, 0);
+    vault.save(login(BOB)).unwrap();
+    vault.backup(&backup).unwrap();
+    drop(vault);
+
+    let reopened = Vault::unlock(&path, MASTER).unwrap();
+    assert_eq!(reopened.integrity_warning(), None);
+    assert_eq!(reopened.detail(&id).unwrap().username, ALICE);
+    check_accounts(&reopened);
+    check_accounts(&Vault::restore(&backup, &dir.path().join("restored.sqlite"), MASTER).unwrap());
+}
+
+#[test]
+fn confirm_repairs_integrity_table_with_wrong_columns() {
+    check_integrity_repair(
+        "CREATE TABLE record_integrity (x INTEGER);
+         CREATE TRIGGER attached AFTER INSERT ON record_integrity BEGIN SELECT 1; END;",
+    );
+}
+
+#[test]
+fn confirm_repairs_integrity_table_with_duplicate_rows() {
+    check_integrity_repair(
+        "CREATE TABLE record_integrity (id INTEGER, seal BLOB);
+         INSERT INTO record_integrity VALUES (1, X'01'), (1, X'02');",
+    );
+}
+
+#[test]
+fn confirm_repairs_integrity_view() {
+    check_integrity_repair(
+        "CREATE VIEW record_integrity AS SELECT 1 AS id, X'01' AS seal;
+         CREATE TRIGGER attached INSTEAD OF INSERT ON record_integrity BEGIN SELECT 1; END;",
+    );
+}
+
 #[test]
 fn copying_a_valid_ciphertext_to_another_record_blocks_unlock() {
     let directory = tempdir().unwrap();
