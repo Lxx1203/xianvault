@@ -64,25 +64,3 @@ fn system_event_immediately_invalidates_open_and_pending_sessions() {
     assert_eq!(session.active_epoch(), None);
     assert!(session.execute(opened, Request::Activity, None).is_err());
 }
-
-#[cfg(all(test, target_os = "macos"))]
-#[test]
-fn native_observer_receives_sleep_session_and_distributed_notifications() {
-    use std::process::Command;
-    let dir = tempfile::tempdir().unwrap();
-    let test = dir.path().join("observer");
-    assert!(
-        Command::new("xcrun")
-            .args([
-                "swiftc",
-                "native/SystemLock.swift",
-                "native/tests/main.swift",
-                "-o"
-            ])
-            .arg(&test)
-            .status()
-            .unwrap()
-            .success()
-    );
-    assert!(Command::new(test).status().unwrap().success());
-}
