@@ -7,7 +7,7 @@ use std::{
     path::Path,
     time::{Duration, Instant, SystemTime},
 };
-use vault_core::{Detail, EntryInput, Summary, TotpCode, Vault, generator};
+use vault_core::{BackupInfo, Detail, EntryInput, Summary, TotpCode, Vault, generator};
 use zeroize::Zeroizing;
 
 mod biometric;
@@ -43,6 +43,9 @@ pub enum Request {
     Restore {
         password: Zeroizing<String>,
     },
+    VerifyBackup {
+        password: Zeroizing<String>,
+    },
     Configure {
         preferences: Preferences,
     },
@@ -59,6 +62,13 @@ pub enum Request {
         input: EntryInput,
     },
     Delete {
+        id: String,
+    },
+    Trash,
+    RestoreEntry {
+        id: String,
+    },
+    Purge {
         id: String,
     },
     Detail {
@@ -80,12 +90,23 @@ pub enum Request {
 }
 
 #[derive(Serialize)]
-#[serde(untagged)]
+#[serde(untagged, rename_all_fields = "camelCase")]
 pub enum Response {
     Opened {
         status: Status,
         entries: Vec<Summary>,
+        trash_count: usize,
+        last_backup: Option<u64>,
     },
+    TrashChanged {
+        entries: Vec<Summary>,
+        trash_count: usize,
+    },
+    BackupSaved {
+        saved_at: u64,
+        recorded: bool,
+    },
+    Verified(BackupInfo),
     TouchId {
         available: bool,
         enabled: bool,
@@ -99,6 +120,15 @@ pub enum Response {
         entries: Vec<Summary>,
     },
     Done(bool),
+}
+
+impl Response {
+    fn trash_changed(vault: &Vault) -> Self {
+        Self::TrashChanged {
+            entries: vault.search(""),
+            trash_count: vault.trash_count(),
+        }
+    }
 }
 
 pub const EXPIRED: &str = "SESSION_EXPIRED";
@@ -134,12 +164,12 @@ fn message(error: vault_core::Error) -> String {
     error.to_string()
 }
 
-// 只按本机当前时间生成，界面不能指定计数器或请求未来的验证码。
+// 时间由本机提供，界面不能指定时间戳。
 fn unix_seconds() -> Result<u64, String> {
     SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .map(|elapsed| elapsed.as_secs())
-        .map_err(|_| "无法生成动态验证码，请检查系统时间".into())
+        .map_err(|_| "无法读取当前时间，请检查系统时间".into())
 }
 
 impl Session {
@@ -202,10 +232,15 @@ impl Session {
         self.lock();
         self.library.select(name);
         let status = self.library.status(self.epoch)?;
-        let entries = vault.search("");
+        let response = Response::Opened {
+            status,
+            entries: vault.search(""),
+            trash_count: vault.trash_count(),
+            last_backup: self.library.last_backup(),
+        };
         self.active = Some(vault);
         self.last_activity = Activity::now();
-        Ok(Response::Opened { status, entries })
+        Ok(response)
     }
 
     pub fn execute(
@@ -224,6 +259,7 @@ impl Session {
             Create { password } if self.active.is_none() => {
                 let vault =
                     Vault::create(&self.library.initial_path()?, &password).map_err(message)?;
+                self.library.forget_backup_time(ORIGINAL);
                 return self.opened(ORIGINAL.to_string(), vault);
             }
             Unlock { name, password } if self.active.is_none() => {
@@ -244,7 +280,16 @@ impl Session {
                 };
                 let (name, path) = self.library.restore_target()?;
                 let vault = Vault::restore(file, &path, &password).map_err(message)?;
+                self.library.forget_backup_time(&name);
                 return self.opened(name, vault);
+            }
+            VerifyBackup { password } => {
+                let Some(file) = selected else {
+                    return Ok(Response::Done(false));
+                };
+                return Vault::verify_backup(file, &password)
+                    .map(Response::Verified)
+                    .map_err(message);
             }
             action => action,
         };
@@ -262,7 +307,13 @@ impl Session {
                 let Some(path) = selected else {
                     return Ok(Response::Done(false));
                 };
+                let saved_at = unix_seconds()?;
                 vault.backup(path).map_err(message)?;
+                // 文件已经成功落盘，即使本机设置无法写回也不要求用户重新导出。
+                return Ok(Response::BackupSaved {
+                    saved_at,
+                    recorded: self.library.record_backup(saved_at),
+                });
             }
             Search { query } => {
                 if query.len() > 16 * 1024 {
@@ -277,9 +328,18 @@ impl Session {
                     entries: vault.search(""),
                 });
             }
+            Trash => return Ok(Response::List(vault.trash())),
             Delete { id } => {
                 vault.delete(&id).map_err(message)?;
-                return Ok(Response::List(vault.search("")));
+                return Ok(Response::trash_changed(vault));
+            }
+            RestoreEntry { id } => {
+                vault.restore_entry(&id).map_err(message)?;
+                return Ok(Response::trash_changed(vault));
+            }
+            Purge { id } => {
+                vault.purge(&id).map_err(message)?;
+                return Ok(Response::trash_changed(vault));
             }
             Detail { id } => return vault.detail(&id).map(Response::Detail).map_err(message),
             Reveal { id } => return vault.password(&id).map(Response::Secret).map_err(message),

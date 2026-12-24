@@ -61,6 +61,7 @@ export interface GeneratorOptions {
 
 export interface WorkspaceProps {
   entries: Summary[];
+  trashCount: number;
   query: string;
   onQuery: (query: string) => void;
   matches: Summary[];
@@ -70,6 +71,9 @@ export interface WorkspaceProps {
   onCopy: (id: string, field: CopyField) => Promise<void>;
   onSave: (input: EntryInput) => Promise<string>;
   onDelete: (id: string) => Promise<void>;
+  onListTrash: () => Promise<Summary[]>;
+  onRestoreEntry: (id: string) => Promise<void>;
+  onPurge: (id: string) => Promise<void>;
   onGenerate: (options: GeneratorOptions) => Promise<string>;
   onLock: () => void;
   onSettings: () => void;
@@ -79,7 +83,23 @@ export interface WorkspaceProps {
   vaultName: string;
 }
 
-export interface AccessProps {
+export interface BackupInfo {
+  entries: number;
+  trashed: number;
+}
+
+export interface BackupSaved {
+  /** 本机导出时间，Unix 秒。 */
+  savedAt: number;
+  recorded: boolean;
+}
+
+interface BackupActions {
+  onVerifyBackup: (password: string) => Promise<BackupInfo | false>;
+  onRestore: (password: string) => Promise<boolean>;
+}
+
+export interface AccessProps extends BackupActions {
   onCancelQuick?: () => void;
   touchId?: Pick<TouchId, "status" | "unlock">;
   vaults: string[];
@@ -89,16 +109,15 @@ export interface AccessProps {
   onTheme: (theme: Theme) => void;
   onCreate: (password: string) => Promise<void>;
   onUnlock: (password: string) => Promise<void>;
-  onRestore: (password: string) => Promise<boolean>;
 }
 
-export interface SettingsProps {
+export interface SettingsProps extends BackupActions {
   touchId?: Pick<TouchId, "status" | "enable" | "disable">;
   preferences: Preferences;
   onPreferences: (value: Preferences) => Promise<void>;
   onChangePassword: (current: string, newPassword: string) => Promise<void>;
-  onBackup: () => Promise<boolean>;
-  onRestore: (password: string) => Promise<boolean>;
+  lastBackup: number | null;
+  onBackup: () => Promise<BackupSaved | false>;
   onClose: () => void;
   vaultName: string;
 }

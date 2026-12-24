@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
-  CopyField, Detail, EntryInput, GeneratorOptions, Preferences, Summary, TotpCode, TouchIdStatus,
+  BackupInfo, BackupSaved, CopyField, Detail, EntryInput, GeneratorOptions, Preferences, Summary, TotpCode, TouchIdStatus,
 } from "@xianvault/types";
 
 export interface Status {
@@ -10,9 +10,14 @@ export interface Status {
   vaultName: string | null;
 }
 
-export interface Opened {
-  status: Status;
+interface EntryList {
   entries: Summary[];
+  trashCount: number;
+}
+
+export interface Opened extends EntryList {
+  status: Status;
+  lastBackup: number | null;
 }
 
 interface Commands {
@@ -26,10 +31,14 @@ interface Commands {
   configure: [{ preferences: Preferences }, boolean];
   activity: [object, boolean];
   changePassword: [{ current: string; password: string }, boolean];
-  backup: [object, boolean];
+  backup: [object, BackupSaved | false];
+  verifyBackup: [{ password: string }, BackupInfo | false];
   search: [{ query: string }, Summary[]];
   save: [{ input: EntryInput }, { id: string; entries: Summary[] }];
-  delete: [{ id: string }, Summary[]];
+  delete: [{ id: string }, EntryList];
+  trash: [object, Summary[]];
+  restoreEntry: [{ id: string }, EntryList];
+  purge: [{ id: string }, EntryList];
   detail: [{ id: string }, Detail];
   reveal: [{ id: string }, string];
   totp: [{ id: string }, TotpCode];

@@ -78,9 +78,11 @@ impl std::ops::Deref for Detail {
 pub(super) struct Record {
     pub detail: EntryFields,
     pub password: String,
-    // 不配置验证码时，写出的记录仍可被旧版应用读取。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub totp: Option<TotpConfig>,
+    // 回收站状态跟随条目一起加密。正常条目省略该字段，保持原有格式。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub trashed: bool,
 }
 
 impl Record {
@@ -118,6 +120,7 @@ impl Record {
             },
             password: input.password.take().unwrap_or_default(),
             totp,
+            trashed: false,
         };
         record.validate()?;
         Ok(record)
@@ -219,6 +222,7 @@ mod tests {
         let record: Record = serde_json::from_slice(legacy).unwrap();
         record.validate().unwrap();
         assert!(record.totp.is_none());
+        assert!(!record.trashed);
         assert!(record.encode().unwrap().as_slice() == legacy);
     }
 

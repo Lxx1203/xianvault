@@ -202,3 +202,17 @@
 .we-editor footer .btn {
   min-width: 80px;
 }
+
+.dialog.we-discard {
+  width: 360px;
+  padding: 24px;
+}
+
+.we-discard p {
+  margin: 10px 0 24px;
+  color: var(--muted);
+}
+
+.we-discard .we-row {
+  justify-content: flex-end;
+}

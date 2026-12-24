@@ -14,13 +14,12 @@ const sections = [
 ] as const;
 
 export function Settings({
-  preferences, onPreferences, onChangePassword, onBackup, onRestore, onClose, vaultName, touchId,
+  preferences, onPreferences, onChangePassword, lastBackup, onBackup, onVerifyBackup, onRestore, onClose, vaultName, touchId,
 }: SettingsProps) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [section, setSection] = useState<(typeof sections)[number]["id"]>("general");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [exported, setExported] = useState(false);
   const { status, setEnabled } = useTouchId(touchId?.status, busy);
   const enabled = status?.enabled;
   const canToggle = status?.available || enabled;
@@ -65,17 +64,22 @@ export function Settings({
     setNotice(activate ? "已开启触控 ID。" : "已关闭触控 ID。下次解锁请使用主密码。");
   }
 
-  async function run(action: () => Promise<void | boolean>) {
+  async function run(action: () => Promise<void>) {
     setBusy(true);
     setError("");
-    setExported(false);
+    setNotice("");
     try {
-      if (await action()) setExported(true);
+      await action();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "操作失败，请重试。");
     } finally {
       setBusy(false);
     }
+  }
+
+  async function exportBackup() {
+    const result = await onBackup();
+    if (result) setNotice(result.recorded ? "加密备份已保存。" : "加密备份已保存，但未能记录备份时间。");
   }
 
   function update(patch: Partial<Preferences>) {
@@ -98,7 +102,6 @@ export function Settings({
               onClick={() => {
                 setSection(id);
                 setError("");
-                setExported(false);
                 setConfirming(false);
                 setNotice("");
               }}>
@@ -206,20 +209,25 @@ export function Settings({
           {section === "backup" && (
             <>
               <h3 id="settings-heading">加密备份</h3>
-              <p>请用新文件名导出「{vaultName}」，已有文件不会被覆盖。</p>
-              <button className="btn" disabled={busy} onClick={() => void run(onBackup)}>
-                <Download size={16} />导出加密备份
-              </button>
-              {exported && <p className="settings-success" role="status"><ShieldCheck size={15} />加密备份已保存。</p>}
+              <p>导出「{vaultName}」的全部条目，包含回收站。已有文件不会被覆盖。</p>
+              <div className="backup-export">
+                <button className="btn" disabled={busy} onClick={() => void run(exportBackup)}>
+                  <Download size={16} />导出加密备份
+                </button>
+                <span>上次备份<br />
+                  {lastBackup == null ? "本机暂无备份记录" : new Date(lastBackup * 1000).toLocaleString("zh-CN")}
+                </span>
+              </div>
+              {notice && <p className="settings-success" role="status"><ShieldCheck size={15} />{notice}</p>}
               {error && <p className="error" role="alert">{error}</p>}
               <hr />
-              <h3>恢复到新库</h3>
-              <p>验证备份后，应用会切换到新库。原库将保留，锁定后可切换回来。</p>
-              <MasterForm mode="restore" busy={busy} setBusy={setBusy}
-                submit={password => {
+              <h3>验证或恢复备份</h3>
+              <p>两种操作都会检查文件和全部条目。只有恢复会创建并打开新库，原库将保留。</p>
+              <MasterForm mode="verify" busy={busy} submit={onVerifyBackup} onRestore={onRestore}
+                setBusy={pending => {
                   setError("");
-                  setExported(false);
-                  return onRestore(password);
+                  setNotice("");
+                  setBusy(pending);
                 }} />
             </>
           )}

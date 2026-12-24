@@ -4590,6 +4590,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-global-shortcut",
  "tempfile",
+ "time",
  "vault-core",
  "zeroize",
 ]

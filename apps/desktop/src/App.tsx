@@ -12,10 +12,7 @@ import { client, lock, openQuick, quickShortcut, type Client, type Opened, type 
 import { touchIdFor } from "./touchId";
 import "./app.css";
 
-interface Screen {
-  status: Status;
-  entries?: Summary[];
-}
+type Screen = Opened | { status: Status; entries?: undefined };
 
 export function App() {
   return isTauri() && getCurrentWindow().label === "main" ? <MainWindow /> : <Preview />;
@@ -141,6 +138,8 @@ function VaultScreen({ screen, call, onLock, onOpen, onUnlock, quickUnlock, onQu
   onQuick: (session: number | null) => void;
 }) {
   const [entries, setEntries] = useState(screen.entries);
+  const [trashCount, setTrashCount] = useState(screen.entries ? screen.trashCount : 0);
+  const [lastBackup, setLastBackup] = useState(screen.entries ? screen.lastBackup : null);
   const [preferences, setPreferences] = useState(screen.status.preferences);
   const [name, setName] = useState(screen.status.vaultName);
   const [settings, setSettings] = useState(false);
@@ -177,6 +176,22 @@ function VaultScreen({ screen, call, onLock, onOpen, onUnlock, quickUnlock, onQu
     setEntries(next);
   }
 
+  async function changeTrash(action: "delete" | "restoreEntry" | "purge", id: string) {
+    const result = await call(action, { id });
+    refresh(result.entries);
+    setTrashCount(result.trashCount);
+  }
+
+  async function backup() {
+    const result = await call("backup", {});
+    if (result) setLastBackup(result.savedAt);
+    return result;
+  }
+
+  function verifyBackup(password: string) {
+    return call("verifyBackup", { password });
+  }
+
   async function configure(value: Preferences) {
     await call("configure", { preferences: value });
     setPreferences(value);
@@ -202,7 +217,10 @@ function VaultScreen({ screen, call, onLock, onOpen, onUnlock, quickUnlock, onQu
           refresh(saved.entries);
           return saved.id;
         }}
-        onDelete={async id => refresh(await call("delete", { id }))}
+        trashCount={trashCount} onListTrash={() => call("trash", {})}
+        onDelete={id => changeTrash("delete", id)}
+        onRestoreEntry={id => changeTrash("restoreEntry", id)}
+        onPurge={id => changeTrash("purge", id)}
         onGenerate={options => call("generate", { options })}
         onLock={onLock} settingsOpen={settings} onSettings={() => setSettings(true)}
         shortcut={shortcut} onQuick={() => onQuick(screen.status.session)}
@@ -220,7 +238,7 @@ function VaultScreen({ screen, call, onLock, onOpen, onUnlock, quickUnlock, onQu
           if (!name || !screen.status.vaults.includes(name)) throw new Error("请选择现有的密码库。");
           onUnlock(await call("unlock", { name, password }));
         }}
-        onRestore={restore}
+        onRestore={restore} onVerifyBackup={verifyBackup}
       />
     )}
     {settings && name && (
@@ -229,7 +247,8 @@ function VaultScreen({ screen, call, onLock, onOpen, onUnlock, quickUnlock, onQu
         onChangePassword={async (current, password) => {
           if (!await call("changePassword", { current, password })) throw new Error("修改主密码失败，请重试。");
         }}
-        onBackup={() => call("backup", {})} onRestore={restore} onClose={() => setSettings(false)}
+        onBackup={backup} lastBackup={lastBackup} onVerifyBackup={verifyBackup}
+        onRestore={restore} onClose={() => setSettings(false)}
       />
     )}
     {error && <button role="alert" className="app-alert" onClick={() => setError("")}>{error} ×</button>}
@@ -243,7 +262,7 @@ function Preview() {
   const unavailable = async (): Promise<never> => { throw new Error("请在桌面应用中操作。"); };
   return <>
     <Access vaultName={null} vaults={[]} onSwitch={() => {}} theme={theme} onTheme={setTheme}
-      onCreate={unavailable} onUnlock={unavailable} onRestore={unavailable} />
+      onCreate={unavailable} onUnlock={unavailable} onRestore={unavailable} onVerifyBackup={unavailable} />
     <p className="app-alert">网页预览仅展示界面，请运行 pnpm dev 使用桌面密码库。</p>
   </>;
 }

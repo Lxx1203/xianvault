@@ -65,6 +65,10 @@ fn expired_and_replaced_sessions_cannot_read_or_change_credentials() {
         json!({"action":"totp","id":saved["id"]}),
         json!({"action":"copy","field":"totp","id":saved["id"]}),
         json!({"action":"delete","id":saved["id"]}),
+        json!({"action":"trash"}),
+        json!({"action":"restoreEntry","id":saved["id"]}),
+        json!({"action":"purge","id":saved["id"]}),
+        json!({"action":"verifyBackup","password":MASTER}),
     ] {
         assert_eq!(
             send(&mut s, epoch, command, None).unwrap_err(),
@@ -162,6 +166,7 @@ fn restoring_cannot_replace_original_or_reopen_a_locked_session() {
 fn parameters_do_not_grant_filesystem_access() {
     for request in [
         json!({"action":"restore","password":MASTER,"path":"/tmp/example"}),
+        json!({"action":"verifyBackup","password":MASTER,"path":"/tmp/example"}),
         json!({"action":"unlockTouchId","name":ORIGINAL,"key":[0,0]}),
         json!({"action":"enableTouchId","password":MASTER,"handle":[1,2,3]}),
         json!({"action":"copy","id":"id","field":"notes"}),
@@ -171,6 +176,143 @@ fn parameters_do_not_grant_filesystem_access() {
     ] {
         assert!(serde_json::from_value::<Request>(request).is_err());
     }
+}
+
+#[test]
+fn backup_names_are_sortable_and_platform_safe() {
+    let then = time::OffsetDateTime::from_unix_timestamp(1_704_067_200).unwrap();
+    assert_eq!(
+        crate::backup_filename(then),
+        "XianVault-20240101-000000-000Z.xvbackup"
+    );
+    assert!(crate::backup_filename(then) < crate::backup_filename(then + Duration::from_millis(1)));
+}
+
+#[test]
+fn backup_time_follows_successful_exports_of_each_local_vault() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("example.xvbackup");
+    let mut s = Session::new(Library::new(dir.path().to_owned()).unwrap());
+    let epoch = create(&mut s);
+    let export = json!({"action":"backup"});
+    assert_eq!(send(&mut s, epoch, export.clone(), None).unwrap(), false);
+    assert_eq!(s.library.last_backup(), None);
+    let saved = send(&mut s, epoch, export.clone(), Some(&file)).unwrap();
+    assert_eq!(saved["recorded"], true);
+    let time = saved["savedAt"].as_u64().unwrap();
+    assert_eq!(s.library.last_backup(), Some(time));
+    let opened = send(
+        &mut s,
+        epoch,
+        json!({"action":"restore","password":MASTER}),
+        Some(&file),
+    )
+    .unwrap();
+    assert!(opened["lastBackup"].is_null());
+    let restored = s.epoch;
+    assert!(send(&mut s, restored, export, Some(&file)).is_err());
+    assert_eq!(s.library.last_backup(), None);
+    s.library
+        .set_preferences(Preferences {
+            idle_minutes: 1,
+            ..Preferences::default()
+        })
+        .unwrap();
+    drop(s);
+    let mut s = Session::new(Library::new(dir.path().to_owned()).unwrap());
+    let epoch = s.reset().unwrap().session;
+    let original = send(
+        &mut s,
+        epoch,
+        json!({"action":"unlock","name":ORIGINAL,"password":MASTER}),
+        None,
+    )
+    .unwrap();
+    assert_eq!(original["lastBackup"], time);
+    assert_eq!(original["status"]["preferences"]["idleMinutes"], 1);
+}
+
+#[test]
+fn backup_file_remains_usable_if_the_local_timestamp_cannot_be_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("example.xvbackup");
+    let mut s = Session::new(Library::new(dir.path().to_owned()).unwrap());
+    let epoch = create(&mut s);
+    let settings = dir.path().join("settings.json");
+    fs::remove_file(&settings).unwrap();
+    fs::create_dir(&settings).unwrap();
+    let saved = send(&mut s, epoch, json!({"action":"backup"}), Some(&file)).unwrap();
+    assert_eq!(saved["recorded"], false);
+    assert_eq!(Vault::verify_backup(&file, MASTER).unwrap().entries, 0);
+}
+
+#[test]
+fn trash_and_verification_keep_the_active_vault_and_locked_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("example.xvbackup");
+    let mut s = Session::new(Library::new(dir.path().to_owned()).unwrap());
+    let epoch = create(&mut s);
+    let saved = send(
+        &mut s,
+        epoch,
+        json!({"action":"save","input":{
+            "title":"测试条目","url":"","username":"user","password":"test-only",
+            "notes":"只在详情显示","category":"","tags":[],"favorite":true
+        }}),
+        None,
+    )
+    .unwrap();
+    let id = &saved["id"];
+    let delete = json!({"action":"delete","id":id});
+    let purge = json!({"action":"purge","id":id});
+    let trash = json!({"action":"trash"});
+    let verify = json!({"action":"verifyBackup","password":MASTER});
+    assert!(send(&mut s, epoch, purge.clone(), None).is_err());
+    let moved = send(&mut s, epoch, delete.clone(), None).unwrap();
+    assert_eq!(moved, json!({"entries":[],"trashCount":1}));
+    let list = send(&mut s, epoch, trash.clone(), None).unwrap();
+    assert_eq!(list, saved["entries"]);
+    assert!(send(&mut s, epoch, json!({"action":"detail","id":id}), None).is_err());
+    send(&mut s, epoch, json!({"action":"backup"}), Some(&file)).unwrap();
+    let restored = send(
+        &mut s,
+        epoch,
+        json!({"action":"restoreEntry","id":id}),
+        None,
+    )
+    .unwrap();
+    assert_eq!(restored["entries"], saved["entries"]);
+    assert_eq!(restored["trashCount"], 0);
+    let counts = json!({"entries":0,"trashed":1});
+    assert_eq!(
+        send(&mut s, epoch, verify.clone(), Some(&file)).unwrap(),
+        counts
+    );
+    assert_eq!(s.active_epoch(), Some(epoch));
+    assert_eq!(send(&mut s, epoch, verify.clone(), None).unwrap(), false);
+    assert!(
+        send(
+            &mut s,
+            epoch,
+            json!({"action":"verifyBackup","password":"wrong password"}),
+            Some(&file)
+        )
+        .is_err()
+    );
+    send(&mut s, epoch, delete, None).unwrap();
+    assert_eq!(
+        send(&mut s, epoch, purge, None).unwrap(),
+        json!({"entries":[],"trashCount":0})
+    );
+    let locked = s.reset().unwrap();
+    assert!(send(&mut s, locked.session, trash, None).is_err());
+    assert_eq!(
+        send(&mut s, locked.session, verify, Some(&file)).unwrap(),
+        counts
+    );
+    assert!(s.active_epoch().is_none());
+    assert_eq!(s.epoch, locked.session);
+    assert_eq!(s.library.status(s.epoch).unwrap().vaults, [ORIGINAL]);
 }
 
 #[test]

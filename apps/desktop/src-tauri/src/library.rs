@@ -1,6 +1,7 @@
 //! 只接受应用目录里已有的库名。导入和导出路径完全由系统文件选择器提供。
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::BTreeMap,
     fs,
     io::{self, Write},
     path::PathBuf,
@@ -39,10 +40,13 @@ impl Default for Preferences {
     }
 }
 
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 struct Config {
     active: Option<String>,
     preferences: Preferences,
+    // 恢复出的副本有独立的文件名，即使库标识相同，也分别记录本机导出时间。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    last_backups: BTreeMap<String, u64>,
 }
 
 pub struct Library {
@@ -166,8 +170,8 @@ impl Library {
             return Err("无效的锁定时间或剪贴板清理时间".into());
         }
         let next = Config {
-            active: self.config.active.clone(),
             preferences,
+            ..self.config.clone()
         };
         self.write(&next).map_err(|_| IO_ERROR)?;
         self.config = next;
@@ -178,6 +182,26 @@ impl Library {
         self.config.active = Some(name);
         // 记录上次所选库只是便利功能。配置写入失败时仍可选择已成功创建的库。
         let _ = self.write(&self.config);
+    }
+
+    pub fn last_backup(&self) -> Option<u64> {
+        self.config
+            .last_backups
+            .get(self.config.active.as_ref()?)
+            .copied()
+    }
+
+    // 在新库创建成功后、选中它之前清理同名旧库的记录。
+    pub fn forget_backup_time(&mut self, name: &str) {
+        self.config.last_backups.remove(name);
+    }
+
+    pub fn record_backup(&mut self, saved_at: u64) -> bool {
+        let Some(name) = self.config.active.clone() else {
+            return false;
+        };
+        self.config.last_backups.insert(name, saved_at);
+        self.write(&self.config).is_ok()
     }
 }
 

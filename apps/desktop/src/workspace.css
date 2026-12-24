@@ -301,6 +301,22 @@
 .ws-delete dt { color: var(--muted); }
 .ws-delete dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .ws-delete > div { display: flex; justify-content: flex-end; gap: 10px; margin-top: 24px; }
+.dialog.ws-trash { width: 584px; }
+.ws-trash[open] { display: flex; flex-direction: column; }
+.ws-trash > header, .ws-trash li { display: flex; align-items: center; gap: 10px; }
+.ws-trash > header { padding: 15px 18px 15px 24px; color: var(--accent); border-bottom: 1px solid var(--line); }
+.ws-trash > header h2 { margin-right: auto; font-size: 17px; color: var(--text); }
+.ws-trash > p { font-size: 13px; margin: 0 24px 14px; }
+.ws-trash > .ws-trash-info { margin-top: 18px; color: var(--muted); }
+.ws-trash-notice { color: var(--accent); }
+.ws-trash ul { list-style: none; margin: 0 0 12px; padding: 0 24px; overflow-y: auto; }
+.ws-trash li { padding: 14px 0; }
+.ws-trash li + li { border-top: 1px solid var(--line); }
+.ws-trash li .btn { min-height: 32px; padding: 0 10px; }
+.ws-trash li .ghost { color: var(--danger); }
+.ws-trash li .ghost:enabled:hover { background: color-mix(in srgb, var(--danger) 9%, transparent); color: var(--danger); }
+.ws-trash .ws-empty { padding: 28px 24px 42px; }
+.ws-trash .ws-empty h2 { font-size: 16px; }
 .ws-toast {
   position: fixed;
   left: 50%;

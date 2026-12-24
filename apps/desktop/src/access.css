@@ -58,7 +58,7 @@
 .access-body > .error { color: var(--danger); margin-top: 12px; }
 
 .master-actions { display: flex; gap: 10px; }
-.master-actions .primary { flex: 1; }
+.master-actions .primary, .master-actions .backup-restore { flex: 1; }
 
 .touch-id-unlock {
   min-width: 116px;
@@ -170,6 +170,19 @@
 .settings-layout section > .error,
 .settings-layout section > .settings-success {
   margin-top: 8px;
+}
+
+.backup-export {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+}
+
+.backup-export span {
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
 
 .settings-success {

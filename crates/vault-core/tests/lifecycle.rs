@@ -2,7 +2,7 @@
 
 use std::{fs, path::Path};
 use tempfile::tempdir;
-use vault_core::{EntryInput, Vault};
+use vault_core::{BackupInfo, EntryInput, Vault};
 use xianvault_storage::Store;
 
 const MASTER: &str = "Demo-master-before-7zC!";
@@ -93,6 +93,7 @@ fn check_files(directory: &Path) {
             "阅读 9rT",
             "小说 2aR",
             "Demo-Club",
+            "\"trashed\"",
         ] {
             assert!(
                 !bytes
@@ -134,6 +135,15 @@ fn restart_rotate_password_and_transfer_an_older_backup() {
     let import = destination.path().join("导入.xvbackup");
     let recovered = destination.path().join("新库.sqlite");
     fs::copy(export, &import).unwrap();
+    assert!(Vault::verify_backup(&import, NEW_MASTER).is_err());
+    assert_eq!(
+        Vault::verify_backup(&import, MASTER).unwrap(),
+        BackupInfo {
+            entries: 2,
+            trashed: 0
+        }
+    );
+    assert_eq!(fs::read_dir(destination.path()).unwrap().count(), 1);
     assert!(Vault::restore(&import, &recovered, NEW_MASTER).is_err());
     assert!(!recovered.exists());
     let restored = Vault::restore(&import, &recovered, MASTER).unwrap();
@@ -167,6 +177,7 @@ fn damaged_backup_and_existing_destination_never_replace_the_original() {
     let mut corrupted = fs::read(&backup).unwrap();
     *corrupted.last_mut().unwrap() ^= 1;
     fs::write(&backup, corrupted).unwrap();
+    assert!(Vault::verify_backup(&backup, MASTER).is_err());
     assert!(Vault::restore(&backup, &target, MASTER).is_err());
     assert!(!target.exists());
     assert!(fs::read(&database).unwrap() == before);
@@ -201,6 +212,99 @@ fn edit_without_revealing_then_replace_password_and_delete() {
     assert!(vault.detail(&id).is_err());
     assert!(vault.delete(&id).is_err());
     assert!(vault.search("").is_empty());
+}
+
+#[test]
+fn trash_is_isolated_and_recoverable_after_restart_and_backup() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("vault.sqlite");
+    let backup = dir.path().join("vault.xvbackup");
+    let target = dir.path().join("restored.sqlite");
+    let mut vault = Vault::create(&path, MASTER).unwrap();
+    let mut alice = login(ALICE);
+    alice.totp = Some(TOTP_SECRET.into());
+    let id = vault.save(alice).unwrap();
+    let bob = vault.save(login(BOB)).unwrap();
+    assert!(vault.purge(&id).is_err());
+    assert!(vault.restore_entry(&id).is_err());
+    vault.delete(&id).unwrap();
+    assert_eq!(vault.trash_count(), 1);
+    assert!(vault.search(ALICE).is_empty());
+    assert!(vault.detail(&id).is_err());
+    assert!(vault.password(&id).is_err());
+    assert!(vault.totp(&id, 59).is_err());
+    let mut edit = login(BOB);
+    edit.id = Some(id.clone());
+    assert!(vault.save(edit).is_err());
+    vault.backup(&backup).unwrap();
+    drop(vault);
+
+    let before = fs::read(&backup).unwrap();
+    let info = Vault::verify_backup(&backup, MASTER).unwrap();
+    assert_eq!(
+        serde_json::to_value(info).unwrap(),
+        serde_json::json!({"entries": 1, "trashed": 1})
+    );
+    assert!(fs::read(&backup).unwrap() == before);
+    let mut vault = Vault::unlock(&path, MASTER).unwrap();
+    assert_eq!(vault.search("")[0].id, bob);
+    assert_eq!(vault.trash()[0].id, id);
+    vault.purge(&id).unwrap();
+    assert!(vault.purge(&id).is_err());
+    assert!(vault.restore_entry(&id).is_err());
+    assert!(vault.trash().is_empty());
+    drop(vault);
+    let records = Store::open(&path).unwrap().snapshot().unwrap().records;
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].0, bob);
+
+    // 彻底删除只影响当前库。之前的备份依然可以还原回收站。
+    let mut restored = Vault::restore(&backup, &target, MASTER).unwrap();
+    assert!(restored.search(ALICE).is_empty());
+    assert!(restored.password(&id).is_err());
+    let trash = restored.trash();
+    assert_eq!(trash.len(), 1);
+    assert_eq!(trash[0].username, ALICE);
+    let summary = serde_json::to_value(&trash[0]).unwrap();
+    for field in ["notes", "password", "totp", "hasTotp"] {
+        assert!(summary.get(field).is_none());
+    }
+    restored.restore_entry(&id).unwrap();
+    assert!(restored.restore_entry(&id).is_err());
+    assert_eq!(restored.trash_count(), 0);
+    drop(restored);
+    let restored = Vault::unlock(&target, MASTER).unwrap();
+    let expected = login(ALICE);
+    let detail = restored.detail(&id).unwrap();
+    assert_eq!(detail.username, ALICE);
+    assert_eq!(detail.notes, expected.notes);
+    assert_eq!(detail.category, expected.category);
+    assert_eq!(detail.tags, expected.tags);
+    assert!(detail.favorite && detail.has_totp);
+    assert!(restored.password(&id).unwrap().as_str() == expected.password.as_deref().unwrap());
+    assert_eq!(restored.totp(&id, 59).unwrap().code, "287082");
+    check_files(dir.path());
+}
+
+#[test]
+fn failed_trash_writes_leave_both_indexes_intact() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("vault.sqlite");
+    let mut writer = Vault::create(&path, MASTER).unwrap();
+    let id = writer.save(login(ALICE)).unwrap();
+    writer.delete(&id).unwrap();
+    let bob = writer.save(login(BOB)).unwrap();
+    let mut stale = Vault::unlock(&path, MASTER).unwrap();
+    writer.restore_entry(&id).unwrap();
+
+    assert!(stale.delete(&bob).is_err());
+    assert!(stale.restore_entry(&id).is_err());
+    assert!(stale.purge(&id).is_err());
+    assert_eq!(stale.search("").len(), 1);
+    assert_eq!(stale.detail(&bob).unwrap().username, BOB);
+    assert_eq!(stale.trash_count(), 1);
+    assert_eq!(stale.trash()[0].id, id);
+    check_accounts(&Vault::unlock(&path, MASTER).unwrap());
 }
 
 #[test]

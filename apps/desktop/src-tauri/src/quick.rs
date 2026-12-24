@@ -286,6 +286,10 @@ mod tests {
             json!({"action":"reveal","id":"demo"}),
             json!({"action":"detail","id":"demo"}),
             json!({"action":"delete","id":"demo"}),
+            json!({"action":"trash"}),
+            json!({"action":"restoreEntry","id":"demo"}),
+            json!({"action":"purge","id":"demo"}),
+            json!({"action":"verifyBackup","password":"test"}),
             json!({"action":"unlock","name":ORIGINAL,"password":"test"}),
             json!({"action":"unlockTouchId","name":ORIGINAL}),
             json!({"action":"touchIdStatus","name":ORIGINAL}),
@@ -331,11 +335,15 @@ mod tests {
         for key in ["notes", "password", "category", "tags", "totp", "hasTotp"] {
             assert!(!hits[0].as_object().unwrap().contains_key(key));
         }
-        let locked = s.reset().unwrap();
         let copy = || QuickRequest::Copy {
             id: hits[0]["id"].as_str().unwrap().to_owned(),
             field: QuickField::Password,
         };
+        let id = hits[0]["id"].as_str().unwrap().to_owned();
+        s.execute(epoch, Request::Delete { id }, None).unwrap();
+        let remaining = serde_json::to_value(execute(&mut s, epoch, search()).unwrap()).unwrap();
+        assert_eq!(remaining["entries"], json!([hits[1]]));
+        let locked = s.reset().unwrap();
         assert!(matches!(execute(&mut s, epoch, copy()), Err(e) if e == EXPIRED));
         s.execute(
             locked.session,

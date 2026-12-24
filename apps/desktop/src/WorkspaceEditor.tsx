@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useRef, useState, type FormEvent } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { Eye, EyeOff, KeyRound, RefreshCw, ShieldCheck, Star, WandSparkles, X } from "lucide-react";
 import type { Detail, EntryInput, GeneratorOptions, WorkspaceProps } from "@xianvault/types";
 import { usePasswordVisibility } from "./usePasswordVisibility";
@@ -110,6 +110,35 @@ function Generator({ onGenerate, onUse }: Pick<EditorProps, "onGenerate"> & {
   );
 }
 
+function DiscardDialog({ onContinue, onDiscard }: { onContinue: () => void; onDiscard: () => void }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const keepEditing = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    const dialog = ref.current!;
+    dialog.showModal();
+    keepEditing.current?.focus();
+    return () => dialog.close();
+  }, []);
+
+  return (
+    <dialog ref={ref} className="dialog we-discard" role="alertdialog"
+      aria-labelledby="we-discard-heading" aria-describedby="we-discard-message"
+      onCancel={event => {
+        event.preventDefault();
+        event.stopPropagation();
+        onContinue();
+      }}>
+      <h2 id="we-discard-heading">放弃未保存的更改？</h2>
+      <p id="we-discard-message">放弃后，本次编辑的内容将丢失。</p>
+      <div className="we-row">
+        <button type="button" className="btn" ref={keepEditing} onClick={onContinue}>继续编辑</button>
+        <button type="button" className="btn danger" onClick={onDiscard}>放弃更改</button>
+      </div>
+    </dialog>
+  );
+}
+
+const textFields = ["title", "username", "url", "password", "category", "notes"] as const;
 const splitTags = (text: string) => text.split(/[,，]/).map((tag) => tag.trim()).filter(Boolean);
 
 export function WorkspaceEditor({ entry, defaults, categories, tags, onGenerate, onSave, onClose }: EditorProps) {
@@ -121,13 +150,15 @@ export function WorkspaceEditor({ entry, defaults, categories, tags, onGenerate,
   const [showKey, setShowKey] = usePasswordVisibility();
   const { hasTotp, ...initial } = entry ?? { hasTotp: false };
   const editingKey = !hasTotp || totpAction === "replace";
-  const [draft, setDraft] = useState({
+  const [original] = useState(() => ({
     title: "", url: "", username: "", notes: "", id: null, ...defaults, ...initial, password: "",
-  });
+  }));
+  const [draft, setDraft] = useState(original);
   const [tagInput, setTagInput] = useState("");
   const [visible, setVisible] = usePasswordVisibility();
   const [generating, setGenerating] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [error, setError] = useState("");
 
   useEffect(() => {
@@ -137,7 +168,20 @@ export function WorkspaceEditor({ entry, defaults, categories, tags, onGenerate,
     return () => element.close();
   }, []);
 
-  function field(name: "title" | "username" | "url" | "password" | "category" | "notes") {
+  function requestClose() {
+    if (saving) return;
+    const changed = textFields.some(name => draft[name] !== original[name])
+      || draft.favorite !== original.favorite
+      || draft.tags.length !== original.tags.length
+      || draft.tags.some((tag, index) => tag !== original.tags[index])
+      || tagInput.trim() || totpInput.current?.value || totpAction === "remove";
+    if (!changed) return onClose();
+    setVisible(false);
+    setShowKey(false);
+    setConfirmDiscard(true);
+  }
+
+  function field(name: typeof textFields[number]) {
     return {
       id: `we-${name}`,
       value: draft[name],
@@ -185,13 +229,21 @@ export function WorkspaceEditor({ entry, defaults, categories, tags, onGenerate,
     }
   }
 
+  function dismiss() {
+    if (confirmDiscard) setConfirmDiscard(false);
+    else if (generating) setGenerating(false);
+    else requestClose();
+  }
+
   return (
     <dialog className="dialog we-editor" ref={dialog} aria-labelledby="we-heading"
-      onCancel={(event) => {
+      onKeyDown={event => {
+        // 连续按 Esc 时，浏览器可能发出不可取消的 cancel 事件，提前关闭外层编辑器。
+        if (event.key !== "Escape" || event.nativeEvent.isComposing || event.keyCode === 229 || event.defaultPrevented) return;
         event.preventDefault();
-        if (generating) setGenerating(false);
-        else if (!saving) onClose();
-      }}>
+        if (!event.repeat) dismiss();
+      }}
+      onCancel={event => { event.preventDefault(); dismiss(); }}>
       <form onSubmit={submit} spellCheck={false} autoComplete="off" autoCapitalize="off" aria-busy={saving}>
         <header>
           <KeyRound size={19} />
@@ -201,7 +253,7 @@ export function WorkspaceEditor({ entry, defaults, categories, tags, onGenerate,
             <Star size={16} fill={draft.favorite ? "currentColor" : "none"} />
             {draft.favorite ? "已收藏" : "收藏"}
           </button>
-          <button type="button" className="icon-btn" aria-label="关闭" disabled={saving} onClick={onClose}>
+          <button type="button" className="icon-btn" aria-label="关闭" disabled={saving} onClick={requestClose}>
             <X size={18} />
           </button>
         </header>
@@ -310,12 +362,15 @@ export function WorkspaceEditor({ entry, defaults, categories, tags, onGenerate,
         </div>
         <footer>
           {error && <div className="error" role="alert">{error}</div>}
-          <button type="button" className="btn" onClick={onClose} disabled={saving}>取消</button>
+          <button type="button" className="btn" onClick={requestClose} disabled={saving}>取消</button>
           <button className="btn primary" disabled={saving || generating}>
             {saving ? "保存中…" : "保存"}
           </button>
         </footer>
       </form>
+      {confirmDiscard && (
+        <DiscardDialog onContinue={() => setConfirmDiscard(false)} onDiscard={onClose} />
+      )}
     </dialog>
   );
 }

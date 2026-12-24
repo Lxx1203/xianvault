@@ -117,7 +117,7 @@ export function WorkspaceDetail({
         <button className="btn ghost" disabled={saving} onClick={() => onEdit(detail)}>
           <Pencil size={15} />编辑
         </button>
-        <button className="icon-btn ws-remove" aria-label="删除条目" title="删除条目"
+        <button className="icon-btn ws-remove" aria-label="删除条目" title="移入回收站"
           disabled={saving} onClick={() => setDeleting(true)}>
           <Trash2 size={17} />
         </button>
@@ -192,10 +192,11 @@ export function WorkspaceDetail({
   );
 }
 
-function DeleteDialog({ title, username, url, onClose, onDelete }: {
+export function DeleteDialog({ title, username, url, permanent = false, onClose, onDelete }: {
   title: string;
   username: string;
   url: string;
+  permanent?: boolean;
   onClose: () => void;
   onDelete: () => Promise<void>;
 }) {
@@ -221,9 +222,11 @@ function DeleteDialog({ title, username, url, onClose, onDelete }: {
 
   return (
     <dialog className="dialog ws-delete" aria-labelledby="ws-delete-title" aria-describedby="ws-delete-warning" ref={ref}
-      onCancel={(event) => { event.preventDefault(); if (!busy) onClose(); }}>
-      <h2 id="ws-delete-title">删除条目？</h2>
-      <p id="ws-delete-warning">将永久删除以下登录信息。此操作无法撤销。</p>
+      onCancel={(event) => { event.preventDefault(); event.stopPropagation(); if (!busy) onClose(); }}>
+      <h2 id="ws-delete-title">{permanent ? "彻底删除这条登录信息？" : "移入回收站？"}</h2>
+      <p id="ws-delete-warning">{permanent
+        ? "将从当前密码库永久删除，无法撤销。之前的备份不受影响。"
+        : "移入后不再出现在搜索结果中，可在回收站恢复。含回收站条目的库和备份需要新版应用才能打开。"}</p>
       <dl tabIndex={0}>
         <dt>标题</dt><dd dir="auto">{title}</dd>
         <dt>用户名</dt><dd dir="auto">{username || "未填写"}</dd>
@@ -232,7 +235,9 @@ function DeleteDialog({ title, username, url, onClose, onDelete }: {
       {error && <p className="error" role="alert">{error}</p>}
       <div>
         <button className="btn" disabled={busy} onClick={onClose}>取消</button>
-        <button className="btn danger" disabled={busy} onClick={confirm}>确认删除</button>
+        <button className={permanent ? "btn danger" : "btn primary"} disabled={busy} onClick={confirm}>
+          {permanent ? "确认彻底删除" : "移入回收站"}
+        </button>
       </div>
     </dialog>
   );

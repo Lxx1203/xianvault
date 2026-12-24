@@ -28,15 +28,26 @@ const button = text => [...document.querySelectorAll("button")].find(b =>
   (b.getAttribute("aria-label") || b.textContent.trim()) === text);
 const click = element => act(async () => element.click());
 const send = (name, value) => act(async () => emit(name, value));
+const cancel = selector => act(async () => {
+  get(selector).dispatchEvent(new window.Event("cancel", { cancelable: true }));
+});
+const type = (selector, text) => act(async () => {
+  const input = get(selector);
+  // 通过原生 setter 模拟用户输入，交给 React 的 onChange 更新表单。
+  Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set.call(input, text);
+  input.dispatchEvent(new window.Event("input", { bubbles: true }));
+});
 
 const token = code => ({ code, period: 30, expiresAt: (Math.floor(Date.now() / 30_000) + 1) * 30 });
 
-async function mount(t, { available = false, enabled = false, pending, totp } = {}) {
+async function mount(t, { available = false, enabled = false, pending, totp, backup, verifyBackup, purge } = {}) {
   const calls = [];
   const opened = [];
   const saves = [];
   const copies = [];
   const rows = new Map(entries.map(entry => [entry.id, entry]));
+  const trash = new Map();
+  const list = () => ({ entries: [...rows.values()], trashCount: trash.size });
   const configured = new Set(totp ? ["personal"] : []);
   let epoch = 0;
   function status() {
@@ -55,6 +66,21 @@ async function mount(t, { available = false, enabled = false, pending, totp } = 
       case "open_quick": opened.push(args); return;
       case "touchIdStatus": return { available, enabled };
       case "disableTouchId": enabled = false; return true;
+      case "backup": return backup();
+      case "verifyBackup": return verifyBackup();
+      case "restore": return { status: status(), entries: [], trashCount: 0, lastBackup: null };
+      case "trash": return [...trash.values()];
+      case "delete":
+      case "restoreEntry":
+      case "purge": {
+        const { id } = args.request;
+        if (action === "purge") purge?.();
+        const [from, to] = action === "delete" ? [rows, trash] : [trash, rows];
+        assert.ok(from.has(id));
+        if (action !== "purge") to.set(id, from.get(id));
+        from.delete(id);
+        return list();
+      }
       case "detail": {
         const { id } = args.request;
         return { ...rows.get(id), notes: "测试备注", hasTotp: configured.has(id) };
@@ -75,7 +101,7 @@ async function mount(t, { available = false, enabled = false, pending, totp } = 
       case "copy": copies.push(args.request); return true;
       case "unlock":
       case "unlockTouchId": {
-        const result = { status: status(), entries: [...rows.values()] };
+        const result = { status: status(), ...list(), lastBackup: null };
         return pending ? pending.promise.then(() => result) : result;
       }
       default: assert.fail(action);
@@ -100,12 +126,6 @@ test("新建条目可录入密钥，编辑与收藏保留设置，移除需保�
   await unlock();
   assert.ok(!calls.includes("totp"));
   await click(button("新建"));
-  const type = (selector, text) => act(async () => {
-    const input = get(selector);
-    // 通过原生 setter 模拟用户输入，交给 React 的 onChange 更新表单。
-    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set.call(input, text);
-    input.dispatchEvent(new window.Event("input", { bubbles: true }));
-  });
   await type("#we-title", "验证码测试");
   await type("#we-password", "test-only password");
   assert.equal(get("#we-totp").type, "password");
@@ -281,4 +301,163 @@ test("指纹框引起的失焦不会取消快捷搜索，重复唤起仍以第�
   await act(async () => pending.resolve());
   assert.equal(calls.filter(action => action === "unlockTouchId").length, 1);
   assert.deepEqual(opened, [{ session: 2, hideMain: true }]);
+});
+
+test("关闭、取消和 Esc 均保护未保存的修改，继续编辑保留表单，还原原值后直接退出", async t => {
+  const { saves } = await mount(t);
+  await unlock();
+  await click(button("编辑"));
+  await type("#we-title", "未保存");
+  await click(button("关闭"));
+  assert.equal(document.activeElement, button("继续编辑"));
+  await cancel(".we-discard");
+  assert.equal(get("#we-title").value, "未保存");
+  await click(button("取消"));
+  await click(button("继续编辑"));
+  await cancel(".we-editor");
+  await click(button("继续编辑"));
+  await type("#we-title", "示例");
+  await cancel(".we-editor");
+  assert.equal(get("dialog"), null);
+  await click(button("新建"));
+  await type("#we-tags", "未提交的标签");
+  await click(button("取消"));
+  await click(button("放弃更改"));
+  assert.equal(get("dialog"), null);
+  assert.equal(saves.length, 0);
+});
+
+test("保护验证码密钥和移除操作，锁定直接关闭放弃确认", async t => {
+  const { saves } = await mount(t, { totp: () => token("123456") });
+  await unlock();
+  await click(button("编辑"));
+  await click(button("更换密钥"));
+  await type("#we-totp", "JBSWY3DPEHPK3PXP");
+  await click(button("取消"));
+  await click(button("继续编辑"));
+  assert.equal(get("#we-totp").value, "JBSWY3DPEHPK3PXP");
+  await click(button("取消更换"));
+  await click(button("移除动态验证码"));
+  await cancel(".we-editor");
+  await act(async () => button("继续编辑").dispatchEvent(
+    new window.KeyboardEvent("keydown", { key: "l", ctrlKey: true, bubbles: true, cancelable: true })));
+  assert.equal(get("dialog"), null);
+  assert.equal(get("h1").textContent, "密码库已锁定");
+  assert.equal(saves.length, 0);
+});
+
+test("连续按 Esc 不会误关编辑器或丢失已修改的收藏状态", async t => {
+  const { saves } = await mount(t);
+  await unlock();
+  await click(button("编辑"));
+  await click(button("收藏"));
+  for (let i = 0; i < 3; i++) {
+    const key = new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    await act(async () => (get(".we-discard button") ?? get("#we-title")).dispatchEvent(key));
+    assert.ok(key.defaultPrevented);
+    assert.ok(get(".we-editor[open]"));
+    assert.equal(!!get(".we-discard[open]"), i !== 1);
+  }
+  await click(button("继续编辑"));
+  await click(button("保存"));
+  assert.equal(saves[0].favorite, true);
+});
+
+test("移入回收站、恢复和彻底删除分离，失败可重试，关闭后移除回收站列表", async t => {
+  let failed = true;
+  const { calls } = await mount(t, { purge: () => { if (failed) throw "删除失败，请重试"; } });
+  await unlock();
+  const count = () => button("回收站").querySelector("span").textContent;
+  const move = async () => {
+    await click(button("删除条目"));
+    await click(button("移入回收站"));
+    assert.equal(count(), "1");
+    assert.equal(document.querySelectorAll('[role="option"]').length, 2);
+    await click(button("回收站"));
+  };
+  assert.equal(count(), "0");
+  assert.ok(!calls.includes("trash"));
+  await move();
+  assert.match(get(".ws-trash").textContent, /personal/);
+  assert.doesNotMatch(get(".ws-trash").textContent, /测试备注/);
+  await click(button("恢复"));
+  assert.equal(count(), "0");
+  assert.match(get(".ws-trash").textContent, /回收站为空/);
+  await click(button("关闭回收站"));
+  assert.equal(get(".ws-trash"), null);
+  assert.equal(document.querySelectorAll('[role="option"]').length, 3);
+  await move();
+  await click(button("彻底删除"));
+  assert.match(get(".ws-delete").textContent, /无法撤销/);
+  await cancel(".ws-delete");
+  assert.ok(!calls.includes("purge"));
+  await click(button("彻底删除"));
+  await click(button("确认彻底删除"));
+  assert.match(get(".ws-delete [role=alert]").textContent, /删除失败/);
+  assert.equal(count(), "1");
+  failed = false;
+  await click(button("确认彻底删除"));
+  assert.equal(count(), "0");
+  assert.equal(get(".ws-delete"), null);
+  assert.equal(document.querySelectorAll('[role="option"]').length, 2);
+  await send("vault-locked", 2);
+  assert.equal(get("dialog"), null);
+});
+
+test("仅验证能从锁定页和设置页执行，取消或出错清除旧提示，只有显式恢复才打开新库", async t => {
+  let verify = () => ({ entries: 3, trashed: 2 });
+  const { calls } = await mount(t, { verifyBackup: () => verify() });
+  const submit = async label => {
+    await type("input[name=password]", "test-only password");
+    await click(button(label));
+  };
+  await click(button("从加密备份恢复"));
+  assert.equal(get('button[type="submit"]'), button("仅验证备份"));
+  await submit("仅验证备份");
+  assert.match(get('[role="status"]').textContent, /正常条目 3 条，回收站 2 条/);
+  assert.equal(get("input[name=password]").value, "");
+  assert.equal(get("h1").textContent, "验证或恢复备份");
+  await click(button("返回解锁"));
+  await unlock();
+  await click(button("设置"));
+  await click(button("备份与恢复"));
+  await submit("仅验证备份");
+  assert.match(get('dialog [role="status"]').textContent, /验证通过/);
+  verify = () => false;
+  await submit("仅验证备份");
+  assert.equal(get('dialog [role="status"]'), null);
+  verify = () => { throw "备份验证失败"; };
+  await submit("仅验证备份");
+  assert.match(get("dialog [role=alert]").textContent, /验证失败/);
+  assert.ok(!calls.includes("restore"));
+  await submit("恢复到新库");
+  assert.equal(calls.filter(c => c === "restore").length, 1);
+  assert.equal(get("dialog"), null);
+  assert.equal(document.querySelectorAll('[role="option"]').length, 0);
+});
+
+test("成功导出更新上次备份时间，取消和失败保持原值，记录失败单独提示", async t => {
+  const savedAt = 1_700_000_000;
+  let result = () => ({ savedAt, recorded: true });
+  await mount(t, { backup: () => result() });
+  await unlock();
+  await click(button("设置"));
+  await click(button("备份与恢复"));
+  const exportFile = () => click(button("导出加密备份"));
+  const last = () => get(".backup-export span").textContent;
+  assert.match(last(), /本机暂无备份记录/);
+  await exportFile();
+  const saved = last();
+  assert.ok(saved.includes(new Date(savedAt * 1000).toLocaleString("zh-CN")));
+  result = () => false;
+  await exportFile();
+  assert.equal(last(), saved);
+  assert.equal(get("dialog [role=status]"), null);
+  result = () => { throw "文件已存在"; };
+  await exportFile();
+  assert.equal(last(), saved);
+  assert.match(get("dialog [role=alert]").textContent, /文件已存在/);
+  result = () => ({ savedAt: savedAt + 90000, recorded: false });
+  await exportFile();
+  assert.match(get("dialog [role=status]").textContent, /已保存，但未能记录/);
 });

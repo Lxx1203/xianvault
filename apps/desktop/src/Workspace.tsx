@@ -1,12 +1,13 @@
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import {
   Folder, FolderOpen, Hash, KeyRound, LockKeyhole, Plus, Search, SearchX,
-  ScanSearch, Settings, Star, X,
+  ScanSearch, Settings, Star, Trash2, X,
 } from "lucide-react";
 import { Logo } from "@xianvault/ui";
 import type { CopyField, Detail, EntryInput, Summary, WorkspaceProps } from "@xianvault/types";
 import { Avatar, WorkspaceDetail } from "./WorkspaceDetail";
 import { WorkspaceEditor } from "./WorkspaceEditor";
+import { TrashDialog } from "./TrashDialog";
 import "./workspace.css";
 
 type Filter =
@@ -44,16 +45,18 @@ function counts(values: string[]) {
 export function Workspace({
   entries, matches, query, onQuery, onDetail, onReveal, onTotp, onCopy, onGenerate, onSave,
   onDelete, onSettings, onLock, onQuick, shortcut, settingsOpen, vaultName,
+  trashCount, onListTrash, onRestoreEntry, onPurge,
 }: WorkspaceProps) {
   const [filter, setFilter] = useState<Filter>({ kind: "all" });
   const [selected, setSelected] = useState<string | null>(null);
   const [editor, setEditor] = useState<Detail | null | undefined>();
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [trashOpen, setTrashOpen] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [version, setVersion] = useState(0);
   const search = useRef<HTMLInputElement>(null);
   const activeRow = useRef<HTMLButtonElement>(null);
-  const modal = editor !== undefined || deletingId !== null || settingsOpen;
+  const modal = editor !== undefined || deletingId !== null || settingsOpen || trashOpen;
 
   const { categories, tags, favorites } = useMemo(() => ({
     categories: counts(entries.map((entry) => entry.category)),
@@ -172,6 +175,9 @@ export function Workspace({
           <button aria-current={filter.kind === "favorites"} onClick={() => choose({ kind: "favorites" })}>
             <Star size={17} />我的收藏<span>{favorites}</span>
           </button>
+          <button aria-haspopup="dialog" aria-label="回收站" onClick={() => setTrashOpen(true)}>
+            <Trash2 size={17} />回收站<span>{trashCount}</span>
+          </button>
           {categories.length > 0 && <h2>分类</h2>}
           {categories.map(([name, count]) => (
             <button key={name} aria-current={filter.kind === "category" && filter.value === name}
@@ -248,7 +254,7 @@ export function Workspace({
           onDelete={async () => {
             await onDelete(activeId);
             setDeletingId(null);
-            setNotice({ text: "条目已删除" });
+            setNotice({ text: "已移入回收站" });
           }}
           onError={report} />
       ) : (
@@ -276,7 +282,11 @@ export function Workspace({
           tags={tags.map(([name]) => name)} onGenerate={onGenerate}
           onSave={save} onClose={() => setEditor(undefined)} />
       )}
-      {notice && <div className="ws-toast" role={notice.error ? "alert" : "status"}>{notice.text}</div>}
+      {trashOpen && (
+        <TrashDialog onListTrash={onListTrash} onRestoreEntry={onRestoreEntry} onPurge={onPurge}
+          onClose={() => setTrashOpen(false)} />
+      )}
+      {notice && !modal && <div className="ws-toast" role={notice.error ? "alert" : "status"}>{notice.text}</div>}
     </main>
   );
 }

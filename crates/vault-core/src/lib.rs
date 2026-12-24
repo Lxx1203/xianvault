@@ -47,6 +47,37 @@ struct CachedEntry {
     ciphertext: Vec<u8>,
 }
 
+impl CachedEntry {
+    fn encrypt(key: &DataKey, vault_id: &str, record: Record) -> Result<Self> {
+        let plaintext = record.encode()?;
+        let ciphertext = crypto::seal(key, vault_id, &record.detail.id, &plaintext)?;
+        Ok(Self {
+            summary: record.summary(),
+            ciphertext,
+        })
+    }
+}
+
+#[derive(Default)]
+struct EntryIndex {
+    active: BTreeMap<String, CachedEntry>,
+    trash: BTreeMap<String, CachedEntry>,
+}
+
+/// 只返回通过完整校验的条目数量，不暴露备份中的条目内容。
+#[derive(serde::Serialize, Debug, PartialEq, Eq)]
+pub struct BackupInfo {
+    pub entries: usize,
+    pub trashed: usize,
+}
+
+struct VerifiedBackup {
+    snapshot: Snapshot,
+    header: Header,
+    key: DataKey,
+    entries: EntryIndex,
+}
+
 /// 一次性授权只持有本次会话的库头原始字节，不保留主密码或解包后的密钥。
 pub struct DeviceAuthorization(Arc<[u8]>);
 
@@ -55,7 +86,7 @@ pub struct Vault {
     key: DataKey,
     header: Header,
     header_bytes: Arc<[u8]>,
-    entries: BTreeMap<String, CachedEntry>,
+    entries: EntryIndex,
 }
 
 fn validate_master(password: &str) -> Result<()> {
@@ -78,29 +109,60 @@ fn decrypt(key: &DataKey, vault_id: &str, id: &str, ciphertext: &[u8]) -> Result
     Ok(record)
 }
 
-fn index_records(
-    snapshot: &Snapshot,
-    key: &DataKey,
-    header: &Header,
-) -> Result<BTreeMap<String, CachedEntry>> {
-    let mut entries = BTreeMap::new();
+fn index_records(snapshot: &Snapshot, key: &DataKey, header: &Header) -> Result<EntryIndex> {
+    let mut entries = EntryIndex::default();
     for (id, ciphertext) in &snapshot.records {
         if id.len() != 32
             || !id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-            || entries.contains_key(id)
+            || entries.active.contains_key(id)
+            || entries.trash.contains_key(id)
         {
             return Err(Error::InvalidVault);
         }
-        let summary = decrypt(key, &header.vault_id, id, ciphertext)?.summary();
-        entries.insert(
+        let record = decrypt(key, &header.vault_id, id, ciphertext)?;
+        let target = if record.trashed {
+            &mut entries.trash
+        } else {
+            &mut entries.active
+        };
+        target.insert(
             id.clone(),
             CachedEntry {
-                summary,
+                summary: record.summary(),
                 ciphertext: ciphertext.clone(),
             },
         );
     }
     Ok(entries)
+}
+
+fn read_verified_backup(path: &Path, password: &str) -> Result<VerifiedBackup> {
+    validate_master(password)?;
+    let (snapshot, header, key) = backup::read(path, password)?;
+    // 验证和恢复复用同一套逐条检查，包括回收站中的记录。
+    let entries = index_records(&snapshot, &key, &header).map_err(|_| Error::InvalidBackup)?;
+    Ok(VerifiedBackup {
+        snapshot,
+        header,
+        key,
+        entries,
+    })
+}
+
+fn summaries(source: &BTreeMap<String, CachedEntry>, query: &str) -> Vec<Summary> {
+    let query = Zeroizing::new(query.trim().to_lowercase());
+    let mut results: Vec<_> = source
+        .values()
+        .map(|entry| &entry.summary)
+        .filter(|item| item.matches(&query))
+        .cloned()
+        .collect();
+    results.sort_by(|a, b| {
+        a.title
+            .cmp(&b.title)
+            .then_with(|| a.username.cmp(&b.username))
+    });
+    results
 }
 
 impl Vault {
@@ -116,7 +178,7 @@ impl Vault {
             key,
             header,
             header_bytes: snapshot.header.into(),
-            entries: BTreeMap::new(),
+            entries: EntryIndex::default(),
         })
     }
 
@@ -217,11 +279,21 @@ impl Vault {
         backup::write(path, &snapshot, &self.key, &self.header.vault_id)
     }
 
+    pub fn verify_backup(backup: &Path, password: &str) -> Result<BackupInfo> {
+        let verified = read_verified_backup(backup, password)?;
+        Ok(BackupInfo {
+            entries: verified.entries.active.len(),
+            trashed: verified.entries.trash.len(),
+        })
+    }
+
     pub fn restore(backup: &Path, new_path: &Path, password: &str) -> Result<Self> {
-        validate_master(password)?;
-        let (snapshot, header, key) = backup::read(backup, password)?;
-        // 验证整个备份后逐条核验密文、字段与标识，全部通过才创建新文件。
-        let entries = index_records(&snapshot, &key, &header).map_err(|_| Error::InvalidBackup)?;
+        let VerifiedBackup {
+            snapshot,
+            header,
+            key,
+            entries,
+        } = read_verified_backup(backup, password)?;
         let store = Store::create(new_path, &snapshot)?;
         Ok(Self {
             store,
@@ -233,24 +305,19 @@ impl Vault {
     }
 
     pub fn search(&self, query: &str) -> Vec<Summary> {
-        let query = Zeroizing::new(query.trim().to_lowercase());
-        let mut results: Vec<_> = self
-            .entries
-            .values()
-            .map(|entry| &entry.summary)
-            .filter(|item| item.matches(&query))
-            .cloned()
-            .collect();
-        results.sort_by(|a, b| {
-            a.title
-                .cmp(&b.title)
-                .then_with(|| a.username.cmp(&b.username))
-        });
-        results
+        summaries(&self.entries.active, query)
+    }
+
+    pub fn trash(&self) -> Vec<Summary> {
+        summaries(&self.entries.trash, "")
+    }
+
+    pub fn trash_count(&self) -> usize {
+        self.entries.trash.len()
     }
 
     fn load(&self, id: &str) -> Result<Record> {
-        let entry = self.entries.get(id).ok_or(Error::NotFound)?;
+        let entry = self.entries.active.get(id).ok_or(Error::NotFound)?;
         decrypt(&self.key, &self.header.vault_id, id, &entry.ciphertext)
     }
 
@@ -284,32 +351,49 @@ impl Vault {
         };
         let updating = previous.is_some();
         let record = Record::from_input(&id, input, previous)?;
-        let plaintext = record.encode()?;
-        let ciphertext = crypto::seal(&self.key, &self.header.vault_id, &id, &plaintext)?;
-        drop(plaintext);
-        let summary = record.summary();
-        drop(record);
+        let entry = CachedEntry::encrypt(&self.key, &self.header.vault_id, record)?;
         if updating {
-            self.store.update(&id, &ciphertext)?;
+            self.store.update(&id, &entry.ciphertext)?;
         } else {
-            self.store.insert(&id, &ciphertext)?;
+            self.store.insert(&id, &entry.ciphertext)?;
         }
-        self.entries.insert(
-            id.clone(),
-            CachedEntry {
-                summary,
-                ciphertext,
-            },
-        );
+        self.entries.active.insert(id.clone(), entry);
         Ok(id)
     }
 
+    /// 移入回收站，保留原条目标识及全部字段。
     pub fn delete(&mut self, id: &str) -> Result<()> {
-        if !self.entries.contains_key(id) {
+        self.set_trashed(id, true)
+    }
+
+    pub fn restore_entry(&mut self, id: &str) -> Result<()> {
+        self.set_trashed(id, false)
+    }
+
+    fn set_trashed(&mut self, id: &str, trashed: bool) -> Result<()> {
+        let (source, target) = if trashed {
+            (&mut self.entries.active, &mut self.entries.trash)
+        } else {
+            (&mut self.entries.trash, &mut self.entries.active)
+        };
+        let entry = source.get(id).ok_or(Error::NotFound)?;
+        let mut record = decrypt(&self.key, &self.header.vault_id, id, &entry.ciphertext)?;
+        record.trashed = trashed;
+        let updated = CachedEntry::encrypt(&self.key, &self.header.vault_id, record)?;
+        // 写入成功后才移动索引，写入冲突时界面仍可读取原记录。
+        self.store.update(id, &updated.ciphertext)?;
+        source.remove(id);
+        target.insert(id.to_owned(), updated);
+        Ok(())
+    }
+
+    /// 只有回收站里的条目才允许从当前库彻底删除。
+    pub fn purge(&mut self, id: &str) -> Result<()> {
+        if !self.entries.trash.contains_key(id) {
             return Err(Error::NotFound);
         }
         self.store.delete(id)?;
-        self.entries.remove(id);
+        self.entries.trash.remove(id);
         Ok(())
     }
 }
@@ -362,6 +446,10 @@ mod tests {
             records: vec![(crypto::new_id().unwrap(), vec![1, 2, 3])],
         };
         backup::write(&path, &snapshot, &key, &header.vault_id).unwrap();
+        assert!(matches!(
+            Vault::verify_backup(&path, password),
+            Err(Error::InvalidBackup)
+        ));
         assert!(matches!(
             Vault::restore(&path, &destination, password),
             Err(Error::InvalidBackup)

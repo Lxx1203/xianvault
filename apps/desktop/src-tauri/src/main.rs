@@ -12,6 +12,16 @@ use library::{Library, Status};
 use session::{Request, Response, Session};
 use std::{sync::Mutex, time::Duration};
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow, async_runtime::spawn_blocking};
+use time::OffsetDateTime;
+
+fn backup_filename(now: OffsetDateTime) -> String {
+    let (year, month, day) = now.to_calendar_date();
+    let (hour, minute, second, millis) = now.to_hms_milli();
+    format!(
+        "XianVault-{year:04}{:02}{day:02}-{hour:02}{minute:02}{second:02}-{millis:03}Z.xvbackup",
+        month as u8
+    )
+}
 
 fn require_main(window: &WebviewWindow) -> Result<(), String> {
     if window.label() != "main" {
@@ -67,7 +77,10 @@ async fn vault(window: WebviewWindow, session: u32, request: Request) -> Result<
             return with_session(app, |s| s.finish_touch_id(verified));
         }
         // 文件选择可能长时间挂起。在此期间让计时线程继续锁库，返回后再次校验会话。
-        let selected = if matches!(request, Request::Backup | Request::Restore { .. }) {
+        let selected = if matches!(
+            request,
+            Request::Backup | Request::Restore { .. } | Request::VerifyBackup { .. }
+        ) {
             with_session(app, |s| s.check(session))?;
             let dialog = rfd::FileDialog::new()
                 .set_parent(&window)
@@ -75,8 +88,10 @@ async fn vault(window: WebviewWindow, session: u32, request: Request) -> Result<
             if matches!(request, Request::Backup) {
                 dialog
                     .set_title("导出加密备份")
-                    .set_file_name("XianVault.xvbackup")
+                    .set_file_name(backup_filename(OffsetDateTime::now_utc()))
                     .save_file()
+            } else if matches!(request, Request::VerifyBackup { .. }) {
+                dialog.set_title("仅验证加密备份").pick_file()
             } else {
                 dialog.set_title("从加密备份恢复").pick_file()
             }
