@@ -80,7 +80,6 @@ export interface WorkspaceProps {
   onQuick: () => void;
   shortcut: string | null;
   settingsOpen: boolean;
-  vaultName: string;
 }
 
 export interface BackupInfo {
@@ -119,5 +118,4 @@ export interface SettingsProps extends BackupActions {
   lastBackup: number | null;
   onBackup: () => Promise<BackupSaved | false>;
   onClose: () => void;
-  vaultName: string;
 }

@@ -288,7 +288,7 @@ export function Access({
                 skipAuto();
                 if (!busy && vaults.includes(e.target.value)) onSwitch(e.target.value);
               }}>
-              {vaults.map(name => <option key={name} value={name}>{name}</option>)}
+              {vaults.map(name => <option key={name} value={name}>{name.replace(/\.sqlite3$/, "") || "密码库"}</option>)}
             </select>
           </label>
         ) : <p>{canUnlock ? "使用触控 ID 或输入主密码解锁。" : "输入主密码以继续访问本地密码库。"}</p>)}

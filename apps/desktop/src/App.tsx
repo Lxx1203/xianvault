@@ -206,7 +206,7 @@ function VaultScreen({ screen, call, onLock, onOpen, onUnlock, quickUnlock, onQu
   return <>
     {entries && name ? (
       <Workspace
-        vaultName={name} entries={entries} matches={query ? filtered : entries}
+        entries={entries} matches={query ? filtered : entries}
         query={query} onQuery={text => { setFiltered([]); setQuery(text); }}
         onDetail={id => call("detail", { id })}
         onReveal={id => call("reveal", { id })}
@@ -243,7 +243,7 @@ function VaultScreen({ screen, call, onLock, onOpen, onUnlock, quickUnlock, onQu
     )}
     {settings && name && (
       <Settings
-        preferences={preferences} vaultName={name} onPreferences={configure} touchId={touchId}
+        preferences={preferences} onPreferences={configure} touchId={touchId}
         onChangePassword={async (current, password) => {
           if (!await call("changePassword", { current, password })) throw new Error("修改主密码失败，请重试。");
         }}

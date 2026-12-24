@@ -40,7 +40,9 @@ const type = (selector, text) => act(async () => {
 
 const token = code => ({ code, period: 30, expiresAt: (Math.floor(Date.now() / 30_000) + 1) * 30 });
 
-async function mount(t, { available = false, enabled = false, pending, totp, backup, verifyBackup, purge } = {}) {
+async function mount(t, {
+  available = false, enabled = false, pending, totp, backup, verifyBackup, purge, vaults = [vaultName],
+} = {}) {
   const calls = [];
   const opened = [];
   const saves = [];
@@ -50,9 +52,10 @@ async function mount(t, { available = false, enabled = false, pending, totp, bac
   const list = () => ({ entries: [...rows.values()], trashCount: trash.size });
   const configured = new Set(totp ? ["personal"] : []);
   let epoch = 0;
+  let activeVault = vaults[0];
   function status() {
     return {
-      session: ++epoch, vaultName, vaults: [vaultName],
+      session: ++epoch, vaultName: activeVault, vaults,
       preferences: { theme: "light", idleMinutes: 5, clipboardSeconds: 30 },
     };
   }
@@ -101,6 +104,7 @@ async function mount(t, { available = false, enabled = false, pending, totp, bac
       case "copy": copies.push(args.request); return true;
       case "unlock":
       case "unlockTouchId": {
+        activeVault = args.request.name;
         const result = { status: status(), ...list(), lastBackup: null };
         return pending ? pending.promise.then(() => result) : result;
       }
@@ -120,6 +124,29 @@ async function unlock() {
   get("input[name=password]").value = "test-only password";
   await click(get("button[type=submit]"));
 }
+
+test("侧栏和设置不显示密码库文件名，切换密码库仍使用完整文件名", async t => {
+  const restored = "恢复的密码库 1.sqlite3";
+  await mount(t, { available: true, vaults: [vaultName, restored] });
+  const select = get("select");
+  assert.deepEqual([...select.options].map(option => option.textContent), ["测试库", "恢复的密码库 1"]);
+  await act(async () => {
+    select.value = restored;
+    select.dispatchEvent(new window.Event("change", { bubbles: true }));
+  });
+  await unlock();
+  assert.equal(get(".ws-brand").textContent, "XianVault");
+  assert.equal(get(".ws-brand [title]"), null);
+  await click(button("设置"));
+  await click(button("触控 ID"));
+  await click(get('[role="switch"]'));
+  assert.doesNotMatch(get("dialog").textContent, /恢复的密码库|sqlite/i);
+  await click(button("备份与恢复"));
+  assert.doesNotMatch(get("dialog").textContent, /恢复的密码库|sqlite/i);
+  await click(button("关闭设置"));
+  await click(button("锁定"));
+  assert.equal(get("select").value, restored);
+});
 
 test("新建条目可录入密钥，编辑与收藏保留设置，移除需保存且可撤销", async t => {
   const { saves, calls } = await mount(t);

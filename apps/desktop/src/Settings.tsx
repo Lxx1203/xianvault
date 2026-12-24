@@ -14,7 +14,7 @@ const sections = [
 ] as const;
 
 export function Settings({
-  preferences, onPreferences, onChangePassword, lastBackup, onBackup, onVerifyBackup, onRestore, onClose, vaultName, touchId,
+  preferences, onPreferences, onChangePassword, lastBackup, onBackup, onVerifyBackup, onRestore, onClose, touchId,
 }: SettingsProps) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [section, setSection] = useState<(typeof sections)[number]["id"]>("general");
@@ -162,7 +162,7 @@ export function Settings({
             <>
               <h3 id="settings-heading">触控 ID</h3>
               <p id="touch-id-scope">
-                此设置仅适用于这台 Mac 上的「{vaultName}」。
+                此设置仅对这台 Mac 上的当前密码库生效。
                 {!status.available && (enabled
                   ? "触控 ID 暂时不可用，仍可撤销本机授权。"
                   : "触控 ID 暂时不可用，恢复后可重新开启。")}
@@ -196,7 +196,7 @@ export function Settings({
                   ) : (
                     <>
                       <h3>确认主密码</h3>
-                      <p>输入「{vaultName}」的主密码，再按系统提示验证指纹。</p>
+                      <p>输入当前密码库的主密码，再按系统提示验证指纹。</p>
                       <MasterForm mode="touchId" busy={busy} setBusy={setBusy} submit={changeTouchId} />
                     </>
                   )}
@@ -209,7 +209,7 @@ export function Settings({
           {section === "backup" && (
             <>
               <h3 id="settings-heading">加密备份</h3>
-              <p>导出「{vaultName}」的全部条目，包含回收站。已有文件不会被覆盖。</p>
+              <p>导出当前密码库的全部条目，包含回收站。已有文件不会被覆盖。</p>
               <div className="backup-export">
                 <button className="btn" disabled={busy} onClick={() => void run(exportBackup)}>
                   <Download size={16} />导出加密备份

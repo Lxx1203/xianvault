@@ -44,7 +44,7 @@ function counts(values: string[]) {
 
 export function Workspace({
   entries, matches, query, onQuery, onDetail, onReveal, onTotp, onCopy, onGenerate, onSave,
-  onDelete, onSettings, onLock, onQuick, shortcut, settingsOpen, vaultName,
+  onDelete, onSettings, onLock, onQuick, shortcut, settingsOpen,
   trashCount, onListTrash, onRestoreEntry, onPurge,
 }: WorkspaceProps) {
   const [filter, setFilter] = useState<Filter>({ kind: "all" });
@@ -163,10 +163,7 @@ export function Workspace({
       <aside className="ws-rail">
         <div className="ws-brand">
           <Logo size={34} />
-          <div>
-            <strong>XianVault</strong>
-            <span className="ws-ellipsis" title={vaultName}>{vaultName}</span>
-          </div>
+          <strong>XianVault</strong>
         </div>
         <nav className="ws-nav" aria-label="浏览密码库">
           <button aria-current={filter.kind === "all"} onClick={() => choose({ kind: "all" })}>
