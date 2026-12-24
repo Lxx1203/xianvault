@@ -5,6 +5,8 @@
   --sidebar: #f0f5f3;
   --text: #192d2b;
   --muted: #637473;
+  --hint: #586b69;
+  --favorite: #a8690b;
   --line: #e0e7e5;
   --accent: #0d7164;
   --accent-hover: #085c51;
@@ -28,6 +30,8 @@
   --sidebar: #14201f;
   --text: #edf5f2;
   --muted: #a0b3af;
+  --hint: var(--muted);
+  --favorite: #f1ba44;
   --line: #344443;
   --accent: #65d1b7;
   --accent-hover: #86e3ca;
@@ -86,7 +90,8 @@ button:focus-visible { outline: 2px solid var(--accent); }
   background: var(--bg);
 }
 .input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--focus); outline: none; }
-::placeholder { color: color-mix(in srgb, var(--muted) 80%, transparent); }
+::placeholder { color: var(--hint); opacity: 1; }
+:root[data-theme="dark"] ::placeholder { color: color-mix(in srgb, var(--muted) 80%, transparent); }
 .error { font-size: 13px; line-height: 1.6; color: var(--danger); }
 .dialog {
   padding: 0;

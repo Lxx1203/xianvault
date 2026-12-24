@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { emit } from "@tauri-apps/api/event";
 import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
@@ -42,7 +43,7 @@ const token = code => ({ code, period: 30, expiresAt: (Math.floor(Date.now() / 3
 
 async function mount(t, {
   available = false, enabled = false, pending, totp, backup, verifyBackup, purge, vaults = [vaultName],
-  preferences = { theme: "light", idleMinutes: 5, clipboardSeconds: 30 }, configure,
+  preferences = { theme: "light", idleMinutes: 5, clipboardSeconds: 30 }, configure, startup, shown,
 } = {}) {
   const calls = [];
   const opened = [];
@@ -65,7 +66,8 @@ async function mount(t, {
     const action = command === "vault" ? args.request.action : command;
     calls.push(action);
     switch (action) {
-      case "lock": return status();
+      case "lock": await startup?.promise; return status();
+      case "plugin:window|show": shown?.(document.documentElement.dataset.theme); return;
       case "configure": {
         const next = { ...args.request.preferences };
         await configure?.(next);
@@ -131,6 +133,50 @@ async function unlock() {
   get("input[name=password]").value = "test-only password";
   await click(get("button[type=submit]"));
 }
+
+test("主窗口在保存的深色主题生效后才首次显示，后台锁库不重新显示", async t => {
+  const config = JSON.parse(readFileSync(new URL("../src-tauri/tauri.conf.json", import.meta.url)));
+  assert.equal(config.app.windows.find(w => w.label === "main").visible, false);
+  const startup = Promise.withResolvers();
+  const themes = [];
+  document.documentElement.dataset.theme = "light";
+  await mount(t, { startup, shown: theme => themes.push(theme),
+    preferences: { theme: "dark", idleMinutes: 5, clipboardSeconds: 30 } });
+  assert.deepEqual(themes, []);
+  await act(async () => startup.resolve());
+  assert.deepEqual(themes, ["dark"]);
+  await unlock();
+  await send("vault-locked", 2);
+  assert.ok(button("解锁密码库"));
+  assert.deepEqual(themes, ["dark"]);
+});
+
+test("浅色主题的星标和辅助文字达到对比度要求，深色主题保留原色", () => {
+  const css = path => readFileSync(new URL(path, import.meta.url), "utf8");
+  const ui = css("../../../packages/ui/src/styles.css");
+  const workspace = css("../src/workspace.css");
+  const editor = css("../src/WorkspaceEditor.css");
+  const color = name => ui.match(new RegExp(`--${name}: #([0-9a-f]+);`))[1];
+  const luminance = hex => {
+    const full = hex.length === 3 ? [...hex].map(x => x + x).join("") : hex;
+    const [r, g, b] = full.match(/../g).map(pair => {
+      const v = parseInt(pair, 16) / 255;
+      return v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4;
+    });
+    return .2126 * r + .7152 * g + .0722 * b;
+  };
+  for (const bg of ["bg", "surface", "accent-soft"]) {
+    const contrast = name => (luminance(color(bg)) + .05) / (luminance(color(name)) + .05);
+    assert.ok(contrast("favorite") >= 3);
+    assert.ok(contrast("hint") >= 4.5);
+  }
+  assert.match(ui, /::placeholder \{ color: var\(--hint\); opacity: 1;/);
+  assert.match(workspace, /aria-selected="true"\] \.ws-row-name > span.*color: var\(--hint\)/);
+  assert.match(workspace, /\.ws-star \{ color: var\(--favorite\)/);
+  assert.match(editor, /\.we-star.*svg \{\s*color: var\(--favorite\)/);
+  assert.match(ui, /data-theme="dark"[^}]+--favorite: #f1ba44/);
+  assert.match(editor, /data-theme="dark"[^}]+#d59a26/);
+});
 
 test("网页预览只记住主题，重新打开时不保留密码输入", async t => {
   globalThis.isTauri = false;

@@ -8,11 +8,24 @@ mod session;
 mod touch_id;
 mod tray;
 
-use library::{Library, Status};
+use library::{Library, Status, Theme};
 use session::{Request, Response, Session};
 use std::{sync::Mutex, time::Duration};
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow, async_runtime::spawn_blocking};
 use time::OffsetDateTime;
+
+fn apply_theme(window: &WebviewWindow, theme: Theme) {
+    use tauri::window::Color;
+    let (native, background) = match theme {
+        Theme::Light => (tauri::Theme::Light, Color(255, 255, 255, 255)),
+        Theme::Dark => (tauri::Theme::Dark, Color(0x1a, 0x24, 0x24, 255)),
+    };
+    if let Err(error) = window.set_theme(Some(native)) {
+        eprintln!("无法同步标题栏主题：{error}");
+    }
+    // macOS 仅支持窗口层的底色。主窗口会等页面应用主题后再显示。
+    let _ = window.set_background_color(Some(background));
+}
 
 fn backup_filename(now: OffsetDateTime) -> String {
     let (year, month, day) = now.to_calendar_date();
@@ -98,7 +111,15 @@ async fn vault(window: WebviewWindow, session: u32, request: Request) -> Result<
         } else {
             None
         };
-        with_session(app, |s| s.execute(session, request, selected.as_deref()))
+        let theme = match &request {
+            Request::Configure { preferences } => Some(preferences.theme),
+            _ => None,
+        };
+        let response = with_session(app, |s| s.execute(session, request, selected.as_deref()))?;
+        if let Some(theme) = theme {
+            apply_theme(&window, theme);
+        }
+        Ok(response)
     })
     .await
     .map_err(|_| "操作失败，请重新启动应用")?
@@ -122,14 +143,19 @@ fn main() {
                     std::process::exit(1);
                 }
             };
-            if let Some(notice) = &library.reset_notice {
+            apply_theme(
+                &tray::main_window(app.handle())?,
+                library.preferences().theme,
+            );
+            let notice = library.reset_notice.clone();
+            app.manage(Mutex::new(Session::new(library)));
+            if let Some(notice) = notice {
                 rfd::MessageDialog::new()
                     .set_title("XianVault · 设置已重置")
                     .set_level(rfd::MessageLevel::Warning)
                     .set_description(notice)
                     .show();
             }
-            app.manage(Mutex::new(Session::new(library)));
             let shortcut = quick::register(app.handle());
             if let Err(error) = tray::create(app, shortcut) {
                 eprintln!("无法创建系统托盘，关闭主窗口时将退出应用：{error}");

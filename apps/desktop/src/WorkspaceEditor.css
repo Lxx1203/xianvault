@@ -31,6 +31,9 @@
 }
 
 .we-star[aria-pressed="true"] svg {
+  color: var(--favorite);
+}
+[data-theme="dark"] .we-star[aria-pressed="true"] svg {
   color: #d59a26;
 }
 

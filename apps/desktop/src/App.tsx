@@ -32,6 +32,15 @@ function MainWindow() {
   const returnToTray = useRef<boolean | undefined>(undefined);
   const session = useRef<{ epoch: number; canUnlock: boolean } | undefined>(undefined);
   const pending = useRef(false);
+  const shown = useRef(false);
+
+  // 等 VaultScreen 的布局效果应用主题，启动失败时也必须显示重试入口。
+  // 仅首次启动显示，后台锁库不能把托盘里的窗口重新弹出。
+  useEffect(() => {
+    if (shown.current || (!screen && !error)) return;
+    shown.current = true;
+    void getCurrentWindow().show().catch(() => setError("无法显示主窗口，请从托盘重新打开。"));
+  }, [screen, error]);
 
   const clearQuick = useCallback(() => {
     const wasHidden = returnToTray.current;
