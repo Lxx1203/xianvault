@@ -9,7 +9,7 @@ publish.workspace = true
 tauri-build = { version = "2.8", features = [] }
 
 [dependencies]
-tauri = { version = "2.13", features = [] }
+tauri = { version = "2.13", features = ["tray-icon"] }
 rfd = "0.17"
 vault-core = { path = "../../../crates/vault-core" }
 serde = { version = "1", features = ["derive"] }

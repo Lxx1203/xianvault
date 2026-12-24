@@ -17,6 +17,16 @@ pnpm dev
 
 `pnpm dev` 会启动 Vite 和 Tauri。仅预览前端时可单独运行 `pnpm dev:web`，访问 <http://localhost:1420>。网页预览无法访问密码库。两个命令共用端口，请勿同时运行。
 
+## 系统托盘
+
+桌面端启动时显示主窗口和托盘图标。关闭主窗口时，XianVault 会隐藏窗口并继续运行。**隐藏窗口不会立即锁定密码库**，空闲锁定和剪贴板计时仍会继续。需要立即锁定时，请先按 ⌘ L（macOS）或 Ctrl + L（Windows / Linux）。
+
+选择托盘菜单中的「退出 XianVault」可完全退出。若创建托盘失败，关闭主窗口时会直接退出。
+
+- Windows 和 macOS 可左键单击托盘图标恢复并聚焦主窗口，右键打开菜单，选择「显示主窗口」或「隐藏主窗口」。macOS 的托盘图标位于菜单栏，点击程序坞图标也可恢复窗口。
+- Linux 需要支持 AppIndicator 的桌面环境，使用托盘菜单显示或隐藏主窗口。
+- `pnpm dev:web` 仅预览网页，不提供系统托盘。
+
 ## 使用本地密码库
 
 1. 选择至少 10 个字符的主密码，输入两次并创建密码库。**主密码无法找回**，单独持有备份也无法恢复。
@@ -46,7 +56,7 @@ pnpm dev
 | 目录 | 职责 |
 | --- | --- |
 | `apps/desktop/src` | 建库、解锁、三栏主窗口、编辑及设置 |
-| `apps/desktop/src-tauri` | [主窗口权限](https://v2.tauri.app/security/capabilities/)、[内容安全策略](https://v2.tauri.app/security/csp/)、会话和系统剪贴板 |
+| `apps/desktop/src-tauri` | [主窗口权限](https://v2.tauri.app/security/capabilities/)、[内容安全策略](https://v2.tauri.app/security/csp/)、系统托盘、会话和系统剪贴板 |
 | `crates/vault-core` | 备份格式、恢复校验、条目操作、内存搜索及密码生成 |
 | `crates/crypto` | [Argon2id](https://www.rfc-editor.org/rfc/rfc9106.html#section-4) 派生保护密钥，封装随机数据密钥和 [XChaCha20-Poly1305](https://doc.libsodium.org/secret-key_cryptography/aead/chacha20-poly1305/xchacha20-poly1305_construction) 认证加密 |
 | `crates/storage` | SQLite 密文存储、事务、一致性快照、版本及写入冲突检查 |

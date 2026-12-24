@@ -3,6 +3,7 @@
 mod clipboard;
 mod library;
 mod session;
+mod tray;
 
 use library::{Library, Status};
 use session::{Request, Response, Session};
@@ -63,7 +64,7 @@ fn main() {
                 Ok(library) => library,
                 Err(error) => {
                     let message = if error.kind() == std::io::ErrorKind::WouldBlock {
-                        "XianVault 已在运行，请切换到已打开的窗口。"
+                        "XianVault 已在运行。若窗口已隐藏，请在托盘菜单中选择「显示主窗口」。"
                     } else {
                         "无法访问本地密码库目录，请检查磁盘空间和读写权限。"
                     };
@@ -75,6 +76,9 @@ fn main() {
                 }
             };
             app.manage(Mutex::new(Session::new(library)));
+            if let Err(error) = tray::create(app) {
+                eprintln!("无法创建系统托盘，关闭主窗口时将退出应用：{error}");
+            }
             let handle = app.handle().clone();
             std::thread::spawn(move || {
                 loop {
@@ -98,6 +102,8 @@ fn main() {
                 && let Ok(mut session) = app.state::<Mutex<Session>>().lock()
             {
                 session.lock();
+            } else if let Err(error) = tray::handle_event(app, event) {
+                eprintln!("无法操作 XianVault 主窗口：{error}");
             }
         });
 }
