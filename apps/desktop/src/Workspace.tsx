@@ -112,17 +112,22 @@ export function Workspace({
   }
 
   const onKey = useEffectEvent((event: KeyboardEvent) => {
-    if (modal || event.isComposing || event.defaultPrevented || event.altKey) return;
+    if (event.isComposing || event.keyCode === 229 || event.defaultPrevented || event.altKey) return;
     const command = event.ctrlKey || event.metaKey;
     const key = event.key.toLowerCase();
+    // 弹窗内仅保留锁定快捷键，其他按键交给当前表单。
+    if (command && key === "l") {
+      event.preventDefault();
+      onLock();
+      return;
+    }
+    if (modal) return;
     const inSearch = document.activeElement === search.current;
     if (command && (key === "k" || key === "f")) {
       search.current?.focus();
       search.current?.select();
     } else if (command && key === "n") {
       setEditor(null);
-    } else if (command && key === "l") {
-      onLock();
     } else if (command && key === "c" && activeId) {
       // 用户已选中文本时保留系统的原生复制行为。
       if (window.getSelection()?.toString() ||

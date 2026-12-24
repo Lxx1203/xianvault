@@ -60,6 +60,7 @@ test("复制只传条目标识和字段，前端不请求明文", async () => {
 
 const vaults = ["个人密码库.sqlite3", "恢复的密码库 1.sqlite3"];
 const ready = { available: true, enabled: true };
+const disabled = { available: true, enabled: false };
 
 test("触控 ID 仅操作列表内选中的库，开启只传主密码，关闭不传密码", async () => {
   const requests = [];
@@ -85,7 +86,7 @@ test("触控 ID 仅操作列表内选中的库，开启只传主密码，关闭�
 test("普通锁定不弹验证，快捷解锁忽略过期探测，失焦返回也只自动验证一次", async () => {
   const states = [];
   let prompts = 0;
-  const update = enabled => states.push(enabled);
+  const update = status => states.push(status);
   const unlock = () => { prompts++; };
   const read = async () => ready;
   await touchIdProbe(false).check(read, update, unlock);
@@ -96,17 +97,17 @@ test("普通锁定不弹验证，快捷解锁忽略过期探测，失焦返回�
   const stale = probe.check(() => first.promise, update, unlock);
   probe.invalidate(); // StrictMode 的首次清理
   await probe.check(read, update, unlock);
-  first.resolve({ available: true, enabled: false });
+  first.resolve(disabled);
   await stale;
   await probe.check(read, update, unlock);
-  assert.deepEqual(states, [true, true, true]);
+  assert.deepEqual(states, [ready, ready, ready]);
   assert.equal(prompts, 1);
 });
 
 test("切换密码库、输入主密码、Esc 或卸载后，迟到的状态不能触发系统验证", async () => {
   const replies = vaults.map(() => Promise.withResolvers());
   const states = [];
-  const update = enabled => states.push(enabled);
+  const update = status => states.push(status);
   mockIPC((_, { request }) => replies[vaults.indexOf(request.name)].promise);
   const call = client(2, () => true, () => assert.fail());
   const [first, second] = vaults.map(name => touchIdFor(call, vaults, name, assert.fail));
@@ -114,29 +115,46 @@ test("切换密码库、输入主密码、Esc 或卸载后，迟到的状态不�
   const old = probe.check(first.status, update, assert.fail);
   probe.skipAuto();
   const current = probe.check(second.status, update, assert.fail);
-  replies[1].resolve({ available: true, enabled: false });
+  replies[1].resolve(disabled);
   await current;
   replies[0].resolve(ready);
   await old;
-  assert.deepEqual(states, [false]);
+  assert.deepEqual(states, [disabled]);
 
   const typing = touchIdProbe(true);
   const pending = typing.check(first.status, update, assert.fail);
   typing.skipAuto();
   await pending;
-  assert.deepEqual(states, [false, true]);
+  assert.deepEqual(states, [disabled, ready]);
   const closing = touchIdProbe(true);
   const late = closing.check(first.status, assert.fail, assert.fail);
   closing.invalidate();
   await late;
 });
 
+test("触控 ID 暂时不可用时保留授权状态，允许关闭且不会自动请求指纹", async () => {
+  const actions = [];
+  let enabled = true;
+  mockIPC((_, { request }) => {
+    actions.push(request.action);
+    if (request.action === "disableTouchId") {
+      enabled = false;
+      return true;
+    }
+    return { available: false, enabled };
+  });
+  const api = touchIdFor(client(5, () => true, assert.fail), vaults, vaults[0], assert.fail);
+  const probe = touchIdProbe(true);
+  const states = [];
+  await probe.check(api.status, status => states.push(status), assert.fail);
+  assert.equal(await api.disable(), true);
+  await probe.check(api.status, status => states.push(status), assert.fail);
+  assert.deepEqual(states, [{ available: false, enabled: true }, { available: false, enabled: false }]);
+  assert.deepEqual(actions, ["touchIdStatus", "disableTouchId", "touchIdStatus"]);
+});
+
 test("指纹不可用、未开启或探测失败均不妨碍主密码解锁，重新聚焦也不会补弹", async () => {
-  for (const [status, expected] of [
-    [{ available: false, enabled: true }, undefined],
-    [{ available: true, enabled: false }, false],
-    [null, undefined],
-  ]) {
+  for (const status of [{ available: false, enabled: true }, disabled, undefined]) {
     const actions = [];
     mockIPC((_, { request }) => {
       actions.push(request.action);
@@ -147,8 +165,8 @@ test("指纹不可用、未开启或探测失败均不妨碍主密码解锁，�
     const call = client(5, () => true, () => assert.fail());
     const api = touchIdFor(call, vaults, vaults[0], assert.fail);
     const probe = touchIdProbe(true);
-    await probe.check(api.status, value => assert.equal(value, expected), assert.fail);
-    await probe.check(async () => ready, value => assert.equal(value, true), assert.fail);
+    await probe.check(api.status, value => assert.deepEqual(value, status), assert.fail);
+    await probe.check(async () => ready, value => assert.deepEqual(value, ready), assert.fail);
     await call("unlock", { name: vaults[0], password: "test-only" });
     assert.deepEqual(actions, ["touchIdStatus", "unlock"]);
   }

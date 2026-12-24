@@ -27,27 +27,30 @@ function MainWindow() {
   const [quickUnlock, setQuickUnlock] = useState(false);
   // 验证期间也可能收到快捷搜索请求。完成时读取第一次唤起前的窗口状态。
   const returnToTray = useRef<boolean | undefined>(undefined);
-  const session = useRef<{ epoch: number; locked: boolean } | undefined>(undefined);
+  const session = useRef<{ epoch: number; canUnlock: boolean } | undefined>(undefined);
   const pending = useRef(false);
 
-  const show = useCallback((next: Screen) => {
-    session.current = { epoch: next.status.session, locked: !next.entries };
-    if (next.entries || !next.status.vaultName) {
-      returnToTray.current = undefined;
-      setQuickUnlock(false);
-    }
-    setScreen(next);
-  }, []);
-
-  const quick = useCallback((next: number | null) => {
-    const hideMain = returnToTray.current ?? false;
+  const clearQuick = useCallback(() => {
+    const wasHidden = returnToTray.current;
     returnToTray.current = undefined;
     setQuickUnlock(false);
+    return wasHidden;
+  }, []);
+
+  const show = useCallback((next: Screen) => {
+    const canUnlock = !next.entries && !!next.status.vaultName;
+    session.current = { epoch: next.status.session, canUnlock };
+    if (!canUnlock) clearQuick();
+    setScreen(next);
+  }, [clearQuick]);
+
+  const quick = useCallback((next: number | null) => {
+    const hideMain = clearQuick() ?? false;
     if (next === null && !hideMain) return;
     void openQuick(next, hideMain).catch(() => {
       setError(next === null ? "无法隐藏主窗口。" : "无法打开快捷搜索，请使用主窗口搜索。");
     });
-  }, []);
+  }, [clearQuick]);
 
   const unlocked = useCallback((opened: Opened) => {
     if (returnToTray.current !== undefined) quick(opened.status.session);
@@ -58,7 +61,7 @@ function MainWindow() {
     if (pending.current) return;
     pending.current = true;
     // 若解锁中的会话失效，取消这次快捷搜索，不能在新会话中重复弹出验证。
-    if (session.current?.locked && returnToTray.current !== undefined) quick(null);
+    if (session.current?.canUnlock && returnToTray.current !== undefined) quick(null);
     session.current = undefined;
     setScreen(undefined);
     setError("");
@@ -78,10 +81,15 @@ function MainWindow() {
         if (active && session.current?.epoch === event.payload) void reset();
       }),
       listen<boolean>("quick-unlock", event => {
-        if (active) {
-          returnToTray.current ??= event.payload;
-          setQuickUnlock(true);
-        }
+        if (!active || session.current?.canUnlock === false) return;
+        returnToTray.current ??= event.payload;
+        setQuickUnlock(true);
+      }),
+      listen("quick-cancel", () => {
+        // 已由原生端隐藏，无需再次隐藏。使正在等待的指纹和主密码请求一并失效。
+        if (!active || returnToTray.current === undefined) return;
+        clearQuick();
+        if (session.current?.canUnlock) void reset();
       }),
       listen("quick-error", () => {
         if (active) setError("无法打开快捷搜索，请使用主窗口搜索。");
@@ -97,7 +105,7 @@ function MainWindow() {
       session.current = undefined;
       subscriptions.forEach(subscription => void subscription.then(stop => stop()).catch(() => {}));
     };
-  }, [reset]);
+  }, [clearQuick, reset]);
 
   const epoch = screen?.status.session;
   const call = useMemo(() => epoch === undefined ? null :

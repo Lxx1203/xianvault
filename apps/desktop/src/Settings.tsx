@@ -21,7 +21,11 @@ export function Settings({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [exported, setExported] = useState(false);
-  const { enabled, setEnabled } = useTouchId(touchId?.status, busy);
+  const { status, setEnabled } = useTouchId(touchId?.status, busy);
+  const enabled = status?.enabled;
+  const canToggle = status?.available || enabled;
+  // 撤销后保留当前页的成功提示，离开时再隐藏不可用的入口。
+  const showTouchId = canToggle || (section === "touchId" && status !== undefined);
   const [confirming, setConfirming] = useState(false);
   const [notice, setNotice] = useState("");
   const toggle = useRef<HTMLButtonElement>(null);
@@ -33,12 +37,13 @@ export function Settings({
   }, []);
 
   useEffect(() => {
-    if (section === "touchId" && enabled === undefined) {
+    if (section !== "touchId") return;
+    if (!canToggle) setConfirming(false);
+    if (!showTouchId) {
       setSection("general");
-      setConfirming(false);
-      setError("当前无法使用触控 ID。");
+      setError("无法读取触控 ID 状态，请稍后重试。");
     }
-  }, [section, enabled]);
+  }, [section, canToggle, showTouchId]);
 
   useEffect(() => {
     if (notice && !busy) toggle.current?.focus();
@@ -88,7 +93,7 @@ export function Settings({
       <div className="settings-layout">
         <nav aria-label="设置选项">
           <h2 id="settings-title">设置</h2>
-          {sections.filter(({ id }) => id !== "touchId" || enabled !== undefined).map(({ id, label, icon: Icon }) => (
+          {sections.filter(({ id }) => id !== "touchId" || showTouchId).map(({ id, label, icon: Icon }) => (
             <button key={id} className="btn ghost" aria-current={section === id} disabled={busy}
               onClick={() => {
                 setSection(id);
@@ -150,13 +155,18 @@ export function Settings({
                 }} />
             </>
           )}
-          {section === "touchId" && enabled !== undefined && (
+          {section === "touchId" && status && (
             <>
               <h3 id="settings-heading">触控 ID</h3>
-              <p id="touch-id-scope">此设置仅适用于这台 Mac 上的「{vaultName}」。</p>
+              <p id="touch-id-scope">
+                此设置仅适用于这台 Mac 上的「{vaultName}」。
+                {!status.available && (enabled
+                  ? "触控 ID 暂时不可用，仍可撤销本机授权。"
+                  : "触控 ID 暂时不可用，恢复后可重新开启。")}
+              </p>
               <button type="button" className="touch-id-switch" role="switch" ref={toggle}
                 aria-label="使用触控 ID 解锁" aria-describedby="touch-id-scope" aria-checked={enabled}
-                disabled={busy} onClick={() => {
+                disabled={busy || !canToggle} onClick={() => {
                   if (confirming) cancelConfirmation();
                   else { setNotice(""); setConfirming(true); }
                 }}>
@@ -165,10 +175,10 @@ export function Settings({
                 <span className="switch-track" aria-hidden="true" />
               </button>
               {notice && <p className="settings-success" role="status"><ShieldCheck size={15} />{notice}</p>}
-              {!confirming && (
+              {!confirming && status.available && (
                 <p className="access-hint"><ShieldCheck size={16} />开启后，当前 Mac 用户录入的所有指纹都能解锁此库。唤起快捷搜索时会自动请求验证。请牢记主密码。</p>
               )}
-              {confirming && (
+              {confirming && canToggle && (
                 <div className="touch-id-confirm">
                   {enabled ? (
                     <>

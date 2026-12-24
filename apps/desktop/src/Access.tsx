@@ -208,8 +208,9 @@ export function Access({
   const quick = !!onCancelQuick;
   const mode = restore && !quick ? "restore" : vaultName ? "unlock" : "create";
   const themeLabel = theme === "dark" ? "切换到浅色主题" : "切换到深色主题";
-  const { enabled, skipAuto } = useTouchId(mode === "unlock" ? touchId?.status : undefined,
+  const { status, skipAuto } = useTouchId(mode === "unlock" ? touchId?.status : undefined,
     busy, quick ? unlockTouchId : undefined);
+  const canUnlock = status?.available && status.enabled;
 
   async function unlockTouchId() {
     if (!touchId || busy) return;
@@ -267,10 +268,10 @@ export function Access({
               {vaults.map(name => <option key={name} value={name}>{name}</option>)}
             </select>
           </label>
-        ) : <p>{enabled ? "使用触控 ID 或输入主密码解锁。" : "输入主密码以继续访问本地密码库。"}</p>)}
+        ) : <p>{canUnlock ? "使用触控 ID 或输入主密码解锁。" : "输入主密码以继续访问本地密码库。"}</p>)}
         <MasterForm key={`${mode}:${vaultName}:${verifying}`} mode={mode} busy={busy} quick={quick}
           setBusy={pending => { skipAuto(); setTouchError(""); setFormBusy(pending); }}
-          touchId={mode === "unlock" && (enabled || verifying) ? { pending: verifying, unlock: unlockTouchId } : undefined}
+          touchId={mode === "unlock" && (canUnlock || verifying) ? { pending: verifying, unlock: unlockTouchId } : undefined}
           submit={mode === "restore" ? onRestore : vaultName ? onUnlock : onCreate} />
         {touchError && <p className="error" role="alert">{touchError}</p>}
         <button type="button" className="btn ghost access-secondary" disabled={busy}

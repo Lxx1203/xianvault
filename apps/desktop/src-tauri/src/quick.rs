@@ -59,11 +59,15 @@ pub fn request(app: &AppHandle) {
     let app = app.clone();
     spawn_blocking(move || {
         if let Err(error) = launch(&app) {
-            eprintln!("无法打开快捷搜索：{error}");
-            let _ = tray::show_main_window(&app);
-            let _ = app.emit_to("main", "quick-error", ());
+            report_error(&app, error);
         }
     });
+}
+
+fn report_error(app: &AppHandle, error: impl std::fmt::Display) {
+    eprintln!("无法打开快捷搜索：{error}");
+    let _ = tray::show_main_window(app);
+    let _ = app.emit_to("main", "quick-error", ());
 }
 
 fn launch(app: &AppHandle) -> Result<(), String> {
@@ -74,12 +78,20 @@ fn launch(app: &AppHandle) -> Result<(), String> {
     if let Some(epoch) = epoch {
         return show(app, epoch);
     }
-    // 主密码和触控 ID 验证都由主窗口发起。解锁或取消后恢复原来的托盘状态。
-    let main = tray::main_window(app).map_err(|_| OPEN_ERROR)?;
-    let hidden = !main.is_visible().map_err(|_| OPEN_ERROR)?;
-    tray::show_main_window(app).map_err(|_| OPEN_ERROR)?;
+    // 在同一轮主线程回调里显示窗口并发送请求，避免关闭事件先于解锁请求到达。
+    let handle = app.clone();
+    app.run_on_main_thread(move || {
+        if let Err(error) = request_unlock(&handle) {
+            report_error(&handle, error);
+        }
+    })
+    .map_err(|_| OPEN_ERROR.into())
+}
+
+fn request_unlock(app: &AppHandle) -> tauri::Result<()> {
+    let hidden = !tray::main_window(app)?.is_visible()?;
+    tray::show_main_window(app)?;
     app.emit_to("main", "quick-unlock", hidden)
-        .map_err(|_| OPEN_ERROR.into())
 }
 
 fn label(epoch: u32) -> String {

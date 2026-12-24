@@ -180,13 +180,18 @@ export function WorkspaceDetail({
         <span><kbd>↑</kbd><kbd>↓</kbd>切换条目</span>
         <span><kbd>{modifier} C</kbd>复制密码</span>
       </footer>
-      {deleting && <DeleteDialog title={detail.title} onClose={() => setDeleting(false)} onDelete={onDelete} />}
+      {deleting && (
+        <DeleteDialog title={detail.title} username={detail.username} url={detail.url}
+          onClose={() => setDeleting(false)} onDelete={onDelete} />
+      )}
     </section>
   );
 }
 
-function DeleteDialog({ title, onClose, onDelete }: {
+function DeleteDialog({ title, username, url, onClose, onDelete }: {
   title: string;
+  username: string;
+  url: string;
   onClose: () => void;
   onDelete: () => Promise<void>;
 }) {
@@ -211,10 +216,15 @@ function DeleteDialog({ title, onClose, onDelete }: {
   }
 
   return (
-    <dialog className="dialog ws-delete" aria-labelledby="ws-delete-title" ref={ref}
+    <dialog className="dialog ws-delete" aria-labelledby="ws-delete-title" aria-describedby="ws-delete-warning" ref={ref}
       onCancel={(event) => { event.preventDefault(); if (!busy) onClose(); }}>
       <h2 id="ws-delete-title">删除条目？</h2>
-      <p>将从当前密码库永久删除「{title}」。此操作无法撤销。</p>
+      <p id="ws-delete-warning">将永久删除以下登录信息。此操作无法撤销。</p>
+      <dl tabIndex={0}>
+        <dt>标题</dt><dd dir="auto">{title}</dd>
+        <dt>用户名</dt><dd dir="auto">{username || "未填写"}</dd>
+        <dt>网址</dt><dd dir="auto">{url || "未填写"}</dd>
+      </dl>
       {error && <p className="error" role="alert">{error}</p>}
       <div>
         <button className="btn" disabled={busy} onClick={onClose}>取消</button>

@@ -270,6 +270,19 @@
 .dialog.ws-delete { width: 388px; padding: 24px; }
 .ws-delete h2 { font-size: 18px; }
 .ws-delete p { overflow-wrap: anywhere; margin-top: 12px; }
+.ws-delete dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 8px 14px;
+  max-height: 40dvh;
+  overflow: auto;
+  margin: 16px 0 0;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--surface);
+}
+.ws-delete dt { color: var(--muted); }
+.ws-delete dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .ws-delete > div { display: flex; justify-content: flex-end; gap: 10px; margin-top: 24px; }
 .ws-toast {
   position: fixed;
