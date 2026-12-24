@@ -25,7 +25,7 @@
   text-overflow: ellipsis;
   min-width: 0;
 }
-.ws kbd {
+.ws kbd, .quick kbd {
   font-family: inherit;
   font-size: 11px;
   font-weight: 500;
@@ -87,6 +87,8 @@
   padding: 12px;
 }
 .ws-tools .btn { padding: 0 10px; color: var(--text); }
+.ws-quick { margin: 0 12px 10px; justify-content: flex-start; padding: 0 10px; }
+.ws-quick kbd { margin-left: auto; padding: 0 4px; font-size: 10px; }
 .ws-list-top { padding: 23px 20px 16px; }
 .ws-list-title {
   display: flex;

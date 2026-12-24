@@ -1,4 +1,9 @@
 [[permission]]
 identifier = "allow-vault"
 description = "主窗口的本地密码库操作。所有文件选择和剪贴板访问均在 Rust 端执行。"
-commands.allow = ["vault", "lock"]
+commands.allow = ["vault", "lock", "open_quick", "quick_shortcut"]
+
+[[permission]]
+identifier = "allow-quick"
+description = "仅限与窗口绑定的已解锁会话，复制由 Rust 执行。"
+commands.allow = ["quick", "close_quick"]

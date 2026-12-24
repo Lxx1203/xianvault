@@ -1,6 +1,6 @@
 # XianVault
 
-XianVault 是基于 Tauri 2、Rust、React 和 TypeScript 的本地桌面密码管理器。第一阶段支持离线创建和解锁密码库、管理登录信息、生成密码、搜索和复制，以及加密备份与恢复。无需注册。
+XianVault 是基于 Tauri 2、Rust、React 和 TypeScript 的本地桌面密码管理器。支持离线创建和解锁密码库、管理登录信息、生成密码、加密备份与恢复。应用常驻托盘时，可通过全局快捷键搜索和复制账号信息。无需注册。
 
 当前为开发版，尚未经过独立安全审计。建议先用虚构账号验证保存、重启与恢复。详见[开发规划](dev_markdown/2026_12_21桌面密码管理器开发规划.md)和[开发记录](DEV.md)。
 
@@ -25,7 +25,23 @@ pnpm dev
 
 - Windows 和 macOS 可左键单击托盘图标恢复并聚焦主窗口，右键打开菜单，选择「显示主窗口」或「隐藏主窗口」。macOS 的托盘图标位于菜单栏，点击程序坞图标也可恢复窗口。
 - Linux 需要支持 AppIndicator 的桌面环境，使用托盘菜单显示或隐藏主窗口。
-- `pnpm dev:web` 仅预览网页，不提供系统托盘。
+- `pnpm dev:web` 仅预览网页，不提供系统托盘和快捷搜索。
+
+## 快捷搜索
+
+在 XianVault 运行期间按 **⌥⌘K**（macOS）或 **Ctrl + Alt + K**（Windows / Linux X11），也可以选择托盘菜单或主窗口左下角的「快捷搜索」。如果系统不支持或快捷键注册失败，仍可用这两个入口。Linux 的全局快捷键依赖 X11，在 Wayland 下可能无法唤起。
+
+密码库已锁定时，先在主窗口输入主密码。解锁后自动打开快捷搜索。若主窗口原本隐藏，解锁或按 Esc 取消后会回到托盘。首次使用时请先创建密码库。
+
+| 快捷搜索操作 | 按键 |
+| --- | --- |
+| 按网站、标题、账号、分类或标签查找 | 直接输入搜索词 |
+| 选择上一条或下一条 | ↑ / ↓ |
+| 复制密码 | Enter 或双击条目 |
+| 复制用户名 | Shift + Enter |
+| 关闭快捷搜索 | Esc |
+
+复制成功或窗口失焦后，快捷搜索会关闭。锁定或切换密码库也会关闭旧的搜索窗口。复制沿用主窗口的剪贴板清理计时，关闭搜索不会立即锁库。
 
 ## 使用本地密码库
 
@@ -55,8 +71,8 @@ pnpm dev
 
 | 目录 | 职责 |
 | --- | --- |
-| `apps/desktop/src` | 建库、解锁、三栏主窗口、编辑及设置 |
-| `apps/desktop/src-tauri` | [主窗口权限](https://v2.tauri.app/security/capabilities/)、[内容安全策略](https://v2.tauri.app/security/csp/)、系统托盘、会话和系统剪贴板 |
+| `apps/desktop/src` | 建库、解锁、三栏主窗口、快捷搜索、编辑及设置 |
+| `apps/desktop/src-tauri` | [窗口权限](https://v2.tauri.app/security/capabilities/)、[内容安全策略](https://v2.tauri.app/security/csp/)、系统托盘、全局快捷键、会话和系统剪贴板 |
 | `crates/vault-core` | 备份格式、恢复校验、条目操作、内存搜索及密码生成 |
 | `crates/crypto` | [Argon2id](https://www.rfc-editor.org/rfc/rfc9106.html#section-4) 派生保护密钥，封装随机数据密钥和 [XChaCha20-Poly1305](https://doc.libsodium.org/secret-key_cryptography/aead/chacha20-poly1305/xchacha20-poly1305_construction) 认证加密 |
 | `crates/storage` | SQLite 密文存储、事务、一致性快照、版本及写入冲突检查 |
@@ -72,7 +88,7 @@ SQLite 保存加密条目、随机标识和受保护的库头。锁定会释放 
 | `pnpm --filter @xianvault/desktop tauri build --bundles app -- --locked` | 在 macOS 上生成 `target/release/bundle/macos/XianVault.app` |
 | `pnpm build:web` | 构建前端到 `apps/desktop/dist/` |
 | `pnpm typecheck` | 检查所有 TypeScript 包 |
-| `pnpm test:web` | 模拟 Tauri IPC，检查旧会话响应与复制请求 |
+| `pnpm test:web` | 模拟 Tauri IPC，检查旧会话响应、快捷搜索和复制请求 |
 | `cargo fmt --all --check` | 检查 Rust 格式 |
 | `cargo clippy --workspace --all-targets --locked -- -D warnings` | 检查所有 Rust 目标 |
 | `cargo test --workspace --locked` | 运行 Rust 单元测试和[第一阶段集成测试](crates/vault-core/tests/lifecycle.rs) |

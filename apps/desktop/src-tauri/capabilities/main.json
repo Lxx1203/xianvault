@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
-  "description": "仅允许主窗口访问密码库和接收会话锁定事件。",
+  "description": "主窗口管理密码库，接收会话锁定及快捷搜索解锁请求。",
   "windows": ["main"],
   "permissions": ["allow-vault", "core:event:allow-listen", "core:event:allow-unlisten"]
 }

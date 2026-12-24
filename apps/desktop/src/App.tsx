@@ -3,10 +3,11 @@ import { isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { Preferences, Summary } from "@xianvault/types";
 import { Logo } from "@xianvault/ui";
+import { useActivity } from "./useActivity";
 import { Access } from "./Access";
 import { Settings } from "./Settings";
 import { Workspace } from "./Workspace";
-import { client, lock, type Client, type Opened, type Status } from "./ipc";
+import { client, lock, openQuick, quickShortcut, type Client, type Opened, type Status } from "./ipc";
 import "./app.css";
 
 interface Screen {
@@ -17,11 +18,14 @@ interface Screen {
 export function App() {
   const [screen, setScreen] = useState<Screen>();
   const [error, setError] = useState("");
+  // undefined 表示普通解锁。快捷搜索唤起时保留主窗口之前的可见状态。
+  const [returnToTray, setReturnToTray] = useState<boolean>();
   const session = useRef<number | undefined>(undefined);
   const pending = useRef(false);
 
   const show = useCallback((next: Screen) => {
     session.current = next.status.session;
+    if (next.entries || !next.status.vaultName) setReturnToTray(undefined);
     setScreen(next);
   }, []);
 
@@ -43,17 +47,25 @@ export function App() {
   useEffect(() => {
     if (!isTauri()) return;
     let active = true;
-    const subscription = listen<number>("vault-locked", event => {
-      if (active && session.current === event.payload) void reset();
-    });
-    void subscription.then(() => {
+    const subscriptions = [
+      listen<number>("vault-locked", event => {
+        if (active && session.current === event.payload) void reset();
+      }),
+      listen<boolean>("quick-unlock", event => {
+        if (active) setReturnToTray(previous => previous ?? event.payload);
+      }),
+      listen("quick-error", () => {
+        if (active) setError("无法打开快捷搜索，请使用主窗口搜索。");
+      }),
+    ];
+    void Promise.all(subscriptions).then(() => {
       if (active) void reset();
     }).catch(() => {
       if (active) setError("无法接收锁定通知，请重新启动应用。");
     });
     return () => {
       active = false;
-      void subscription.then(stop => stop()).catch(() => {});
+      subscriptions.forEach(subscription => void subscription.then(stop => stop()).catch(() => {}));
     };
   }, [reset]);
 
@@ -74,20 +86,35 @@ export function App() {
     );
   }
 
+  function quick(next: number | null) {
+    setReturnToTray(undefined);
+    if (next === null && !returnToTray) return;
+    void openQuick(next, returnToTray ?? false).catch(() => {
+      setError(next === null ? "无法隐藏主窗口。" : "无法打开快捷搜索，请使用主窗口搜索。");
+    });
+  }
+
   // Discard the entire React subtree (including forms and search) on lock or restore.
-  return <VaultScreen key={epoch} screen={screen} call={call} onLock={reset} onOpen={show} />;
+  return <>
+    <VaultScreen key={epoch} screen={screen} call={call} onLock={reset} onOpen={show}
+      quickUnlock={returnToTray !== undefined && !!screen.status.vaultName && !screen.entries} onQuick={quick} />
+    {error && <button role="alert" className="app-alert" onClick={() => setError("")}>{error} ×</button>}
+  </>;
 }
 
-function VaultScreen({ screen, call, onLock, onOpen }: {
+function VaultScreen({ screen, call, onLock, onOpen, quickUnlock, onQuick }: {
   screen: Screen;
   call: Client;
   onLock: () => void;
   onOpen: (opened: Opened) => void;
+  quickUnlock: boolean;
+  onQuick: (session: number | null) => void;
 }) {
   const [entries, setEntries] = useState(screen.entries);
   const [preferences, setPreferences] = useState(screen.status.preferences);
   const [name, setName] = useState(screen.status.vaultName);
   const [settings, setSettings] = useState(false);
+  const [shortcut, setShortcut] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [filtered, setFiltered] = useState<Summary[]>([]);
   const [error, setError] = useState("");
@@ -96,22 +123,11 @@ function VaultScreen({ screen, call, onLock, onOpen }: {
     document.documentElement.dataset.theme = preferences.theme;
   }, [preferences.theme]);
 
+  useActivity(!!entries, () => call("activity", {}));
+
   useEffect(() => {
-    if (!entries) return;
-    let last = 0;
-    function activity(event: Event) {
-      const now = Date.now();
-      if (!event.isTrusted || (now >= last && now - last < 1000)) return;
-      last = now;
-      // The client handles expiry. A late activity reply must not lock a new vault.
-      void call("activity", {}).catch(() => {});
-    }
-    const events = ["keydown", "pointerdown", "pointermove", "wheel"];
-    for (const event of events) window.addEventListener(event, activity, { passive: true, capture: true });
-    return () => {
-      for (const event of events) window.removeEventListener(event, activity, true);
-    };
-  }, [call, entries]);
+    if (screen.entries) void quickShortcut().then(setShortcut).catch(() => {});
+  }, [screen.entries]);
 
   useEffect(() => {
     if (!query || !entries) return;
@@ -156,9 +172,11 @@ function VaultScreen({ screen, call, onLock, onOpen }: {
         onDelete={async id => refresh(await call("delete", { id }))}
         onGenerate={options => call("generate", { options })}
         onLock={onLock} settingsOpen={settings} onSettings={() => setSettings(true)}
+        shortcut={shortcut} onQuick={() => onQuick(screen.status.session)}
       />
     ) : (
-      <Access
+      <Access key={quickUnlock ? "quick" : "normal"}
+        onCancelQuick={quickUnlock && name ? () => onQuick(null) : undefined}
         vaultName={name} vaults={screen.status.vaults} onSwitch={setName}
         theme={preferences.theme}
         onTheme={theme => {
@@ -166,7 +184,10 @@ function VaultScreen({ screen, call, onLock, onOpen }: {
         }}
         onCreate={async password => onOpen(await call("create", { password }))}
         onUnlock={async password => {
-          if (name) onOpen(await call("unlock", { name, password }));
+          if (!name) return;
+          const opened = await call("unlock", { name, password });
+          onOpen(opened);
+          if (quickUnlock) onQuick(opened.status.session);
         }}
         onRestore={restore}
       />

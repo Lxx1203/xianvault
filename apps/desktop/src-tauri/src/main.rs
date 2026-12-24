@@ -2,41 +2,58 @@
 
 mod clipboard;
 mod library;
+mod quick;
 mod session;
 mod tray;
 
 use library::{Library, Status};
 use session::{Request, Response, Session};
-use std::{
-    sync::{Mutex, MutexGuard},
-    time::Duration,
-};
-use tauri::{Emitter, Manager, WebviewWindow, async_runtime::spawn_blocking};
+use std::{sync::Mutex, time::Duration};
+use tauri::{AppHandle, Emitter, Manager, WebviewWindow, async_runtime::spawn_blocking};
 
-fn state(window: &WebviewWindow) -> Result<MutexGuard<'_, Session>, String> {
+fn require_main(window: &WebviewWindow) -> Result<(), String> {
     if window.label() != "main" {
         return Err("不允许从该窗口访问密码库".into());
     }
-    window
-        .state::<Mutex<Session>>()
-        .inner()
-        .lock()
-        .map_err(|_| "密码库不可用，请重新启动应用".into())
+    Ok(())
+}
+
+// 命令本身也可能先于定时线程发现会话过期。释放互斥锁后再通知两个窗口。
+fn with_session<T>(
+    app: &AppHandle,
+    run: impl FnOnce(&mut Session) -> Result<T, String>,
+) -> Result<T, String> {
+    let state = app.state::<Mutex<Session>>();
+    let mut session = state.lock().map_err(|_| "密码库不可用，请重新启动应用")?;
+    let previous = session.active_epoch();
+    let result = run(&mut session);
+    let current = session.active_epoch();
+    drop(session);
+    if let Some(epoch) = previous.filter(|_| current != previous) {
+        quick::dismiss(app, epoch);
+        if current.is_none() {
+            let _ = app.emit_to("main", "vault-locked", epoch);
+        }
+    }
+    result
 }
 
 #[tauri::command]
 async fn lock(window: WebviewWindow) -> Result<Status, String> {
-    spawn_blocking(move || state(&window)?.reset())
+    require_main(&window)?;
+    spawn_blocking(move || with_session(window.app_handle(), Session::reset))
         .await
         .map_err(|_| "锁定失败，请退出应用")?
 }
 
 #[tauri::command]
 async fn vault(window: WebviewWindow, session: u32, request: Request) -> Result<Response, String> {
+    require_main(&window)?;
     spawn_blocking(move || {
+        let app = window.app_handle();
         // 文件选择可能长时间挂起。在此期间让计时线程继续锁库，返回后再次校验会话。
         let selected = if matches!(request, Request::Backup | Request::Restore { .. }) {
-            state(&window)?.check(session)?;
+            with_session(app, |s| s.check(session))?;
             let dialog = rfd::FileDialog::new()
                 .set_parent(&window)
                 .add_filter("XianVault 加密备份", &["xvbackup"]);
@@ -51,7 +68,7 @@ async fn vault(window: WebviewWindow, session: u32, request: Request) -> Result<
         } else {
             None
         };
-        state(&window)?.execute(session, request, selected.as_deref())
+        with_session(app, |s| s.execute(session, request, selected.as_deref()))
     })
     .await
     .map_err(|_| "操作失败，请重新启动应用")?
@@ -76,25 +93,29 @@ fn main() {
                 }
             };
             app.manage(Mutex::new(Session::new(library)));
-            if let Err(error) = tray::create(app) {
+            let shortcut = quick::register(app.handle());
+            if let Err(error) = tray::create(app, shortcut) {
                 eprintln!("无法创建系统托盘，关闭主窗口时将退出应用：{error}");
             }
             let handle = app.handle().clone();
             std::thread::spawn(move || {
                 loop {
                     std::thread::sleep(Duration::from_secs(1));
-                    let session = handle.state::<Mutex<Session>>();
-                    let Ok(mut guard) = session.lock() else { break };
-                    let expired = guard.tick();
-                    drop(guard);
-                    if let Some(epoch) = expired {
-                        let _ = handle.emit_to("main", "vault-locked", epoch);
+                    if with_session(&handle, |s| Ok(s.tick())).is_err() {
+                        break;
                     }
                 }
             });
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![lock, vault])
+        .invoke_handler(tauri::generate_handler![
+            lock,
+            vault,
+            quick::quick_shortcut,
+            quick::open_quick,
+            quick::quick,
+            quick::close_quick
+        ])
         .build(tauri::generate_context!())
         .expect("无法启动 XianVault")
         .run(|app, event| {

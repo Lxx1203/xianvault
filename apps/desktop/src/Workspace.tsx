@@ -1,7 +1,7 @@
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import {
   Folder, FolderOpen, Hash, KeyRound, LockKeyhole, Plus, Search, SearchX,
-  Settings, Star, X,
+  ScanSearch, Settings, Star, X,
 } from "lucide-react";
 import { Logo } from "@xianvault/ui";
 import type { Detail, EntryInput, Summary, WorkspaceProps } from "@xianvault/types";
@@ -43,7 +43,7 @@ function counts(values: string[]) {
 
 export function Workspace({
   entries, matches, query, onQuery, onDetail, onReveal, onCopy, onGenerate, onSave,
-  onDelete, onSettings, onLock, settingsOpen, vaultName,
+  onDelete, onSettings, onLock, onQuick, shortcut, settingsOpen, vaultName,
 }: WorkspaceProps) {
   const [filter, setFilter] = useState<Filter>({ kind: "all" });
   const [selected, setSelected] = useState<string | null>(null);
@@ -185,6 +185,10 @@ export function Workspace({
             </button>
           ))}
         </nav>
+        <button className="btn ghost ws-quick" onClick={onQuick}
+          title={shortcut ? `快捷搜索 (${shortcut})` : "全局快捷键不可用，点击打开快捷搜索"}>
+          <ScanSearch size={16} />快捷搜索{shortcut && <kbd>{shortcut}</kbd>}
+        </button>
         <div className="ws-tools">
           <button className="btn ghost" onClick={onSettings}><Settings size={16} />设置</button>
           <button className="btn ghost" title={`锁定 (${modifier} L)`} onClick={onLock}>

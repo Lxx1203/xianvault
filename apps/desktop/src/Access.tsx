@@ -1,4 +1,4 @@
-import { useId, useState, type FormEvent } from "react";
+import { useEffect, useId, useState, type FormEvent } from "react";
 import {
   ArrowLeft, ArrowRight, Eye, EyeOff, FolderOpen, Import, Info, Moon, Sun,
 } from "lucide-react";
@@ -180,11 +180,19 @@ export function MasterForm({ mode, busy, setBusy, submit }: {
   );
 }
 
-export function Access({ vaultName, vaults, theme, onTheme, onSwitch, onCreate, onUnlock, onRestore }: AccessProps) {
+export function Access({ vaultName, vaults, theme, onTheme, onSwitch, onCreate, onUnlock, onRestore, onCancelQuick }: AccessProps) {
   const [restore, setRestore] = useState(false);
   const [busy, setBusy] = useState(false);
   const mode = restore ? "restore" : vaultName ? "unlock" : "create";
   const themeLabel = theme === "dark" ? "切换到浅色主题" : "切换到深色主题";
+  useEffect(() => {
+    if (!onCancelQuick || busy) return;
+    function cancel(event: KeyboardEvent) {
+      if (event.key === "Escape" && !event.isComposing) onCancelQuick?.();
+    }
+    window.addEventListener("keydown", cancel);
+    return () => window.removeEventListener("keydown", cancel);
+  }, [onCancelQuick, busy]);
   return (
     <div className="access">
       <header>
@@ -196,7 +204,7 @@ export function Access({ vaultName, vaults, theme, onTheme, onSwitch, onCreate, 
       </header>
       <section className="access-body">
         <VaultArt />
-        <h1>{restore ? "从备份恢复" : vaultName ? "密码库已锁定" : "创建本地密码库"}</h1>
+        <h1>{onCancelQuick ? "解锁后打开快捷搜索" : restore ? "从备份恢复" : vaultName ? "密码库已锁定" : "创建本地密码库"}</h1>
         {mode === "create" && <p>设置主密码，保护保存在这台设备上的登录信息。</p>}
         {restore && <p>验证备份后打开新库。{vaultName && "原库会保留，锁定后可切换。"}</p>}
         {mode === "unlock" && (vaults.length > 1 ? (
@@ -211,9 +219,9 @@ export function Access({ vaultName, vaults, theme, onTheme, onSwitch, onCreate, 
         <MasterForm key={mode + vaultName} mode={mode} busy={busy} setBusy={setBusy}
           submit={restore ? onRestore : vaultName ? onUnlock : onCreate} />
         <button type="button" className="btn ghost access-secondary" disabled={busy}
-          onClick={() => setRestore(!restore)}>
-          {restore ? <ArrowLeft size={16} /> : <Import size={16} />}
-          {restore ? vaultName ? "返回解锁" : "返回创建密码库" : "从加密备份恢复"}
+          onClick={onCancelQuick ?? (() => setRestore(!restore))}>
+          {restore || onCancelQuick ? <ArrowLeft size={16} /> : <Import size={16} />}
+          {onCancelQuick ? "取消快捷搜索 (Esc)" : restore ? vaultName ? "返回解锁" : "返回创建密码库" : "从加密备份恢复"}
         </button>
       </section>
     </div>

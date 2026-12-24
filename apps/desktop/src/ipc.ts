@@ -36,6 +36,14 @@ export function lock() {
   return invoke<Status>("lock");
 }
 
+export function openQuick(session: number | null, hideMain: boolean) {
+  return invoke<void>("open_quick", { session, hideMain });
+}
+
+export function quickShortcut() {
+  return invoke<string | null>("quick_shortcut");
+}
+
 // Every reply belongs to exactly one view, including replies from native dialogs.
 export function client(session: number, current: () => boolean, onExpired: () => void) {
   return async <K extends keyof Commands>(

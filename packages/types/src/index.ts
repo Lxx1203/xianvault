@@ -48,11 +48,14 @@ export interface WorkspaceProps {
   onGenerate: (options: GeneratorOptions) => Promise<string>;
   onLock: () => void;
   onSettings: () => void;
+  onQuick: () => void;
+  shortcut: string | null;
   settingsOpen: boolean;
   vaultName: string;
 }
 
 export interface AccessProps {
+  onCancelQuick?: () => void;
   vaults: string[];
   onSwitch: (vaultName: string) => void;
   vaultName: string | null;

@@ -23,7 +23,7 @@
       }
     ],
     "security": {
-      "capabilities": ["main"],
+      "capabilities": ["main", "quick"],
       "csp": {
         "default-src": "'none'",
         "script-src": "'self'",

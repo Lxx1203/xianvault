@@ -1,6 +1,6 @@
 use crate::{
     clipboard::Clipboard,
-    library::{Library, ORIGINAL, Preferences, Status},
+    library::{Library, ORIGINAL, Preferences, Status, Theme},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -128,6 +128,14 @@ impl Session {
         self.epoch = self.epoch.wrapping_add(1);
         self.active = None;
         self.clipboard.clear();
+    }
+
+    pub fn active_epoch(&self) -> Option<u32> {
+        self.active.as_ref().map(|_| self.epoch)
+    }
+
+    pub fn theme(&self) -> Theme {
+        self.library.preferences().theme
     }
 
     pub fn reset(&mut self) -> Result<Status, String> {
