@@ -2,7 +2,7 @@
 
 use std::{fs, path::Path};
 use tempfile::tempdir;
-use vault_core::{BackupInfo, EntryInput, Vault};
+use vault_core::{BackupInfo, EntryInput, IntegrityWarning, Vault};
 use xianvault_storage::Store;
 
 const MASTER: &str = "Demo-master-before-7zC!";
@@ -398,6 +398,170 @@ fn totp_edit_preserves_replaces_or_explicitly_removes_the_key() {
 }
 
 #[test]
+fn missing_rows_warn_both_unlock_methods_without_losing_other_records() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("missing.sqlite");
+    let backup = dir.path().join("original.xvbackup");
+    let mut vault = Vault::create(&path, MASTER).unwrap();
+    let alice = vault.save(login(ALICE)).unwrap();
+    let bob = vault.save(login(BOB)).unwrap();
+    enroll(&mut vault, MASTER);
+    vault.backup(&backup).unwrap();
+    drop(vault);
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute("DELETE FROM records WHERE id = ?1", [&alice])
+        .unwrap();
+    for mut vault in [
+        Vault::unlock(&path, MASTER).unwrap(),
+        Vault::unlock_with_device(&path, HANDLE, &DEVICE_KEY).unwrap(),
+    ] {
+        assert_eq!(vault.integrity_warning(), Some(IntegrityWarning::Mismatch));
+        assert_eq!(vault.detail(&bob).unwrap().username, BOB);
+        assert!(vault.save(login(ALICE)).is_err());
+        assert!(vault.delete(&bob).is_err());
+        assert!(
+            vault
+                .backup(&dir.path().join("unverified.xvbackup"))
+                .is_err()
+        );
+    }
+    assert_eq!(
+        Vault::unlock(&path, MASTER).unwrap().integrity_warning(),
+        Some(IntegrityWarning::Mismatch)
+    );
+    let new_path = dir.path().join("restored.sqlite");
+    let restored = Vault::restore(&backup, &new_path, MASTER).unwrap();
+    assert_eq!(restored.integrity_warning(), None);
+    check_accounts(&restored);
+    drop(restored);
+    assert_eq!(
+        Vault::unlock(&new_path, MASTER)
+            .unwrap()
+            .integrity_warning(),
+        None
+    );
+}
+
+#[test]
+fn replaying_an_older_valid_ciphertext_and_deleting_trash_are_detected() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("replay.sqlite");
+    let mut vault = Vault::create(&path, MASTER).unwrap();
+    let id = vault.save(login(ALICE)).unwrap();
+    let old = Store::open(&path)
+        .unwrap()
+        .snapshot()
+        .unwrap()
+        .records
+        .pop()
+        .unwrap()
+        .1;
+    let mut update = login(BOB);
+    update.id = Some(id.clone());
+    vault.save(update).unwrap();
+    vault.change_password(MASTER, NEW_MASTER).unwrap();
+    drop(vault);
+    let reopen = || Vault::unlock(&path, NEW_MASTER).unwrap();
+    assert_eq!(reopen().integrity_warning(), None);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute(
+        "UPDATE records SET ciphertext = ?1 WHERE id = ?2",
+        (&old, &id),
+    )
+    .unwrap();
+    let mut replayed = reopen();
+    assert_eq!(
+        replayed.integrity_warning(),
+        Some(IntegrityWarning::Mismatch)
+    );
+    assert_eq!(replayed.detail(&id).unwrap().username, ALICE);
+    replayed.confirm_records().unwrap();
+    replayed.delete(&id).unwrap();
+    drop(replayed);
+    assert_eq!(reopen().integrity_warning(), None);
+    db.execute("DELETE FROM records", []).unwrap();
+    assert_eq!(
+        reopen().integrity_warning(),
+        Some(IntegrityWarning::Mismatch)
+    );
+}
+
+#[test]
+fn legacy_and_stripped_v1_vaults_require_explicit_confirmation() {
+    let dir = tempdir().unwrap();
+    let original = dir.path().join("original.sqlite");
+    let path = dir.path().join("legacy.sqlite");
+    let mut vault = Vault::create(&original, MASTER).unwrap();
+    let id = vault.save(login(ALICE)).unwrap();
+    drop(vault);
+    let snapshot = Store::open(&original).unwrap().snapshot().unwrap();
+    Store::create(&path, &snapshot).unwrap();
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let reopen = || Vault::unlock(&path, MASTER).unwrap();
+    let before = fs::read(&path).unwrap();
+    assert!(Vault::unlock(&path, NEW_MASTER).is_err());
+    let mut legacy = reopen();
+    assert_eq!(legacy.integrity_warning(), Some(IntegrityWarning::Missing));
+    assert_eq!(legacy.detail(&id).unwrap().username, ALICE);
+    assert!(legacy.save(login(BOB)).is_err());
+    assert_eq!(fs::read(&path).unwrap(), before);
+    legacy.confirm_records().unwrap();
+    assert_eq!(legacy.integrity_warning(), None);
+    legacy.save(login(BOB)).unwrap();
+    drop(legacy);
+    check_accounts(&reopen());
+    assert_eq!(reopen().integrity_warning(), None);
+    let current = Store::open(&path).unwrap().snapshot().unwrap();
+    assert_eq!(snapshot.header, current.header);
+    assert!(current.records.contains(&snapshot.records[0]));
+    assert_eq!(
+        db.query_row("PRAGMA user_version", [], |r| r.get::<_, i32>(0))
+            .unwrap(),
+        1
+    );
+
+    db.execute_batch("DELETE FROM records; DROP TABLE record_integrity;")
+        .unwrap();
+    let mut stripped = reopen();
+    assert_eq!(
+        stripped.integrity_warning(),
+        Some(IntegrityWarning::Missing)
+    );
+    assert!(stripped.search("").is_empty());
+    assert_eq!(
+        reopen().integrity_warning(),
+        Some(IntegrityWarning::Missing)
+    );
+    // 用户核对期间其他进程已经修改了库，不能对新内容做静默确认。
+    db.execute(
+        "INSERT INTO records (id, ciphertext) VALUES (?1, ?2)",
+        (&id, &snapshot.records[0].1),
+    )
+    .unwrap();
+    assert!(stripped.confirm_records().is_err());
+    assert_eq!(
+        stripped.integrity_warning(),
+        Some(IntegrityWarning::Missing)
+    );
+    reopen().confirm_records().unwrap();
+    assert_eq!(reopen().integrity_warning(), None);
+    for sql in [
+        "UPDATE record_integrity SET seal = zeroblob(72)",
+        "DELETE FROM record_integrity",
+    ] {
+        db.execute(sql, []).unwrap();
+        let mut changed = reopen();
+        assert_eq!(
+            changed.integrity_warning(),
+            Some(IntegrityWarning::Mismatch)
+        );
+        changed.confirm_records().unwrap();
+        assert_eq!(reopen().integrity_warning(), None);
+    }
+}
+
+#[test]
 fn copying_a_valid_ciphertext_to_another_record_blocks_unlock() {
     let directory = tempdir().unwrap();
     let path = directory.path().join("vault.sqlite");
@@ -407,10 +571,14 @@ fn copying_a_valid_ciphertext_to_another_record_blocks_unlock() {
     enroll(&mut vault, MASTER);
     drop(vault);
 
-    let mut store = Store::open(&path).unwrap();
-    let records = store.snapshot().unwrap().records;
-    store.update(&records[1].0, &records[0].1).unwrap();
-    drop(store);
+    let records = Store::open(&path).unwrap().snapshot().unwrap().records;
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute(
+            "UPDATE records SET ciphertext = ?1 WHERE id = ?2",
+            (&records[0].1, &records[1].0),
+        )
+        .unwrap();
     assert!(Vault::unlock(&path, MASTER).is_err());
     assert!(Vault::unlock_with_device(&path, HANDLE, &DEVICE_KEY).is_err());
 }

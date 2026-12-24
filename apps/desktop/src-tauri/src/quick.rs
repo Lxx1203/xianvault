@@ -71,10 +71,13 @@ fn report_error(app: &AppHandle, error: impl std::fmt::Display) {
 }
 
 fn launch(app: &AppHandle) -> Result<(), String> {
-    let epoch = with_session(app, |s| {
+    let (epoch, needs_review) = with_session(app, |s| {
         s.tick();
-        Ok(s.active_epoch())
+        Ok((s.active_epoch(), s.needs_record_review()))
     })?;
+    if needs_review {
+        return tray::show_main_window(app).map_err(|_| OPEN_ERROR.into());
+    }
     if let Some(epoch) = epoch {
         return show(app, epoch);
     }
@@ -115,6 +118,9 @@ pub fn dismiss(app: &AppHandle, epoch: u32) {
 
 fn prepare_open(s: &mut Session, epoch: u32) -> Result<(&'static str, Color), String> {
     s.execute(epoch, Request::Activity, None)?;
+    if s.needs_record_review() {
+        return Err("请在主窗口核对密码库条目".into());
+    }
     // WebView 加载前的窗口底色与 @xianvault/ui 的 --bg 保持一致。
     Ok(match s.theme() {
         Theme::Light => ("light", Color(255, 255, 255, 255)),
@@ -315,6 +321,7 @@ mod tests {
             json!({"action":"restoreEntry","id":"demo"}),
             json!({"action":"purge","id":"demo"}),
             json!({"action":"verifyBackup","password":"test"}),
+            json!({"action":"confirmRecords"}),
             json!({"action":"unlock","name":ORIGINAL,"password":"test"}),
             json!({"action":"unlockTouchId","name":ORIGINAL}),
             json!({"action":"touchIdStatus","name":ORIGINAL}),

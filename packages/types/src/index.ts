@@ -66,6 +66,7 @@ interface ThemeProps {
 }
 
 export interface WorkspaceProps extends ThemeProps {
+  recordsReadOnly: boolean;
   entries: Summary[];
   trashCount: number;
   query: string;

@@ -3,11 +3,11 @@ import { RotateCcw, Trash2, X } from "lucide-react";
 import type { Summary, WorkspaceProps } from "@xianvault/types";
 import { Avatar, DeleteDialog } from "./WorkspaceDetail";
 
-type Props = Pick<WorkspaceProps, "onListTrash" | "onRestoreEntry" | "onPurge"> & {
+type Props = Pick<WorkspaceProps, "onListTrash" | "onRestoreEntry" | "onPurge" | "recordsReadOnly"> & {
   onClose: () => void;
 };
 
-export function TrashDialog({ onListTrash, onRestoreEntry, onPurge, onClose }: Props) {
+export function TrashDialog({ recordsReadOnly, onListTrash, onRestoreEntry, onPurge, onClose }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [items, setItems] = useState<Summary[]>();
   const [deleting, setDeleting] = useState<Summary>();
@@ -84,10 +84,10 @@ export function TrashDialog({ onListTrash, onRestoreEntry, onPurge, onClose }: P
                 <span className="ws-ellipsis" title={item.username} dir="auto">{item.username || "未填写用户名"}</span>
                 {item.url && <span className="ws-ellipsis" title={item.url} dir="auto">{item.url}</span>}
               </div>
-              <button className="btn" disabled={!!restoring} onClick={() => void restore(item.id)}>
+              <button className="btn" disabled={recordsReadOnly || !!restoring} onClick={() => void restore(item.id)}>
                 <RotateCcw size={15} />{restoring === item.id ? "恢复中…" : "恢复"}
               </button>
-              <button className="btn ghost" disabled={!!restoring} onClick={() => {
+              <button className="btn ghost" disabled={recordsReadOnly || !!restoring} onClick={() => {
                 setError("");
                 setNotice("");
                 setDeleting(item);

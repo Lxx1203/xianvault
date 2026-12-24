@@ -3,10 +3,12 @@
 mod backup;
 mod entry;
 pub mod generator;
+mod integrity;
 mod totp;
 
 use entry::Record;
 pub use entry::{Detail, EntryInput, Summary};
+pub use integrity::IntegrityWarning;
 use std::{collections::BTreeMap, mem, path::Path, sync::Arc};
 pub use totp::TotpCode;
 use xianvault_crypto::{self as crypto, DataKey, Header};
@@ -23,6 +25,8 @@ pub enum Error {
     NotFound,
     #[error("密码库损坏或格式不受支持")]
     InvalidVault,
+    #[error("请先核对密码库条目并确认完整性，再修改条目或导出备份")]
+    Unverified,
     #[error("设备授权已失效，请使用主密码重新授权")]
     InvalidDevice,
     #[error("备份损坏、版本不受支持或备份时的主密码错误")]
@@ -87,6 +91,7 @@ pub struct Vault {
     header: Header,
     header_bytes: Arc<[u8]>,
     entries: EntryIndex,
+    warning: Option<IntegrityWarning>,
 }
 
 fn validate_master(password: &str) -> Result<()> {
@@ -173,12 +178,15 @@ impl Vault {
             header: encode_header(&header)?,
             records: Vec::new(),
         };
+        let entries = EntryIndex::default();
+        let seal = entries.seal(&key, &header.vault_id)?;
         Ok(Self {
-            store: Store::create(path, &snapshot)?,
+            store: Store::create_with_seal(path, &snapshot, Some(&seal))?,
             key,
             header,
             header_bytes: snapshot.header.into(),
-            entries: EntryIndex::default(),
+            entries,
+            warning: None,
         })
     }
 
@@ -213,12 +221,14 @@ impl Vault {
         store: Store,
         unlock: impl FnOnce(&Header, &[u8]) -> Result<DataKey>,
     ) -> Result<Self> {
-        let snapshot = store.snapshot()?;
+        let (snapshot, seal) = store.snapshot_with_seal()?;
         let header: Header =
             serde_json::from_slice(&snapshot.header).map_err(|_| Error::InvalidVault)?;
         let key = unlock(&header, &snapshot.header)?;
         let entries = index_records(&snapshot, &key, &header)?;
+        let warning = entries.check_seal(&key, &header.vault_id, seal.as_deref());
         Ok(Self {
+            warning,
             store,
             key,
             header,
@@ -275,6 +285,7 @@ impl Vault {
     }
 
     pub fn backup(&self, path: &Path) -> Result<()> {
+        self.require_verified()?;
         let snapshot = self.store.snapshot()?;
         backup::write(path, &snapshot, &self.key, &self.header.vault_id)
     }
@@ -294,8 +305,10 @@ impl Vault {
             key,
             entries,
         } = read_verified_backup(backup, password)?;
-        let store = Store::create(new_path, &snapshot)?;
+        let seal = entries.seal(&key, &header.vault_id)?;
+        let store = Store::create_with_seal(new_path, &snapshot, Some(&seal))?;
         Ok(Self {
+            warning: None,
             store,
             key,
             header,
@@ -352,10 +365,11 @@ impl Vault {
         let updating = previous.is_some();
         let record = Record::from_input(&id, input, previous)?;
         let entry = CachedEntry::encrypt(&self.key, &self.header.vault_id, record)?;
+        let seal = self.seal_change(&id, Some(&entry))?;
         if updating {
-            self.store.update(&id, &entry.ciphertext)?;
+            self.store.update(&id, &entry.ciphertext, &seal)?;
         } else {
-            self.store.insert(&id, &entry.ciphertext)?;
+            self.store.insert(&id, &entry.ciphertext, &seal)?;
         }
         self.entries.active.insert(id.clone(), entry);
         Ok(id)
@@ -371,17 +385,23 @@ impl Vault {
     }
 
     fn set_trashed(&mut self, id: &str, trashed: bool) -> Result<()> {
-        let (source, target) = if trashed {
-            (&mut self.entries.active, &mut self.entries.trash)
+        let source = if trashed {
+            &self.entries.active
         } else {
-            (&mut self.entries.trash, &mut self.entries.active)
+            &self.entries.trash
         };
         let entry = source.get(id).ok_or(Error::NotFound)?;
         let mut record = decrypt(&self.key, &self.header.vault_id, id, &entry.ciphertext)?;
         record.trashed = trashed;
         let updated = CachedEntry::encrypt(&self.key, &self.header.vault_id, record)?;
         // 写入成功后才移动索引，写入冲突时界面仍可读取原记录。
-        self.store.update(id, &updated.ciphertext)?;
+        let seal = self.seal_change(id, Some(&updated))?;
+        self.store.update(id, &updated.ciphertext, &seal)?;
+        let (source, target) = if trashed {
+            (&mut self.entries.active, &mut self.entries.trash)
+        } else {
+            (&mut self.entries.trash, &mut self.entries.active)
+        };
         source.remove(id);
         target.insert(id.to_owned(), updated);
         Ok(())
@@ -392,7 +412,8 @@ impl Vault {
         if !self.entries.trash.contains_key(id) {
             return Err(Error::NotFound);
         }
-        self.store.delete(id)?;
+        let seal = self.seal_change(id, None)?;
+        self.store.delete(id, &seal)?;
         self.entries.trash.remove(id);
         Ok(())
     }

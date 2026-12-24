@@ -7,7 +7,9 @@ use std::{
     path::Path,
     time::{Duration, Instant, SystemTime},
 };
-use vault_core::{BackupInfo, Detail, EntryInput, Summary, TotpCode, Vault, generator};
+use vault_core::{
+    BackupInfo, Detail, EntryInput, IntegrityWarning, Summary, TotpCode, Vault, generator,
+};
 use zeroize::Zeroizing;
 
 mod biometric;
@@ -50,6 +52,7 @@ pub enum Request {
         preferences: Preferences,
     },
     Activity,
+    ConfirmRecords,
     ChangePassword {
         current: Zeroizing<String>,
         password: Zeroizing<String>,
@@ -97,6 +100,7 @@ pub enum Response {
         entries: Vec<Summary>,
         trash_count: usize,
         last_backup: Option<u64>,
+        integrity_warning: Option<IntegrityWarning>,
     },
     TrashChanged {
         entries: Vec<Summary>,
@@ -193,6 +197,13 @@ impl Session {
         self.active.as_ref().map(|_| self.epoch)
     }
 
+    pub fn needs_record_review(&self) -> bool {
+        self.active
+            .as_ref()
+            .and_then(Vault::integrity_warning)
+            .is_some()
+    }
+
     pub fn theme(&self) -> Theme {
         self.library.preferences().theme
     }
@@ -237,6 +248,7 @@ impl Session {
             entries: vault.search(""),
             trash_count: vault.trash_count(),
             last_backup: self.library.last_backup(),
+            integrity_warning: vault.integrity_warning(),
         };
         self.active = Some(vault);
         self.last_activity = Activity::now();
@@ -297,6 +309,7 @@ impl Session {
         let vault = self.active.as_mut().ok_or(EXPIRED)?;
         match action {
             Activity => self.last_activity = self::Activity::now(),
+            ConfirmRecords => vault.confirm_records().map_err(message)?,
             DisableTouchId => vault.disable_device().map_err(message)?,
             ChangePassword { current, password } => {
                 vault

@@ -6,6 +6,7 @@ import type { Preferences, Summary, Theme } from "@xianvault/types";
 import { Logo } from "@xianvault/ui";
 import { useActivity } from "./useActivity";
 import { Access } from "./Access";
+import { IntegrityNotice } from "./IntegrityNotice";
 import { Settings } from "./Settings";
 import { Workspace } from "./Workspace";
 import { client, lock, openQuick, quickShortcut, type Client, type Opened, type Status } from "./ipc";
@@ -66,7 +67,8 @@ function MainWindow() {
   }, [clearQuick]);
 
   const unlocked = useCallback((opened: Opened) => {
-    if (returnToTray.current !== undefined) quick(opened.status.session);
+    // 快捷解锁遇到完整性警告时保留主窗口，不自动切回托盘。
+    if (!opened.integrityWarning && returnToTray.current !== undefined) quick(opened.status.session);
     show(opened);
   }, [quick, show]);
 
@@ -164,6 +166,7 @@ function VaultScreen({ screen, call, onLock, onOpen, onUnlock, quickUnlock, onQu
   onQuick: (session: number | null) => void;
 }) {
   const [entries, setEntries] = useState(screen.entries);
+  const [warning, setWarning] = useState(screen.entries ? screen.integrityWarning : null);
   const [trashCount, setTrashCount] = useState(screen.entries ? screen.trashCount : 0);
   const [lastBackup, setLastBackup] = useState(screen.entries ? screen.lastBackup : null);
   const [savedPreferences, setSavedPreferences] = useState(screen.status.preferences);
@@ -208,6 +211,7 @@ function VaultScreen({ screen, call, onLock, onOpen, onUnlock, quickUnlock, onQu
   }
 
   async function backup() {
+    if (warning) throw new Error("请先在主窗口核对条目并建立完整性校验，再导出备份。");
     const result = await call("backup", {});
     if (result) setLastBackup(result.savedAt);
     return result;
@@ -244,9 +248,13 @@ function VaultScreen({ screen, call, onLock, onOpen, onUnlock, quickUnlock, onQu
     return Boolean(result);
   }
 
-  return <>
+  return <div className={warning ? "with-integrity-notice" : undefined}>
+    {warning && <IntegrityNotice warning={warning} onConfirm={async () => {
+      if (!await call("confirmRecords", {})) throw new Error("无法保存校验信息，请重试。");
+      setWarning(null);
+    }} />}
     {entries && name ? (
-      <Workspace {...themeControl}
+      <Workspace {...themeControl} recordsReadOnly={!!warning}
         entries={entries} matches={query ? filtered : entries}
         query={query} onQuery={text => { setFiltered([]); setQuery(text); }}
         onDetail={id => call("detail", { id })}
@@ -289,7 +297,7 @@ function VaultScreen({ screen, call, onLock, onOpen, onUnlock, quickUnlock, onQu
       />
     )}
     {error && <button role="alert" className="app-alert" onClick={() => setError("")}>{error} ×</button>}
-  </>;
+  </div>;
 }
 
 // 网页预览无法访问 Rust，仅在浏览器中记住主题。

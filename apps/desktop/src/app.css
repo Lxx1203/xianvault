@@ -1,3 +1,21 @@
+.with-integrity-notice {
+  height: 100dvh;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+}
+.with-integrity-notice > .ws { height: 100%; }
+.integrity-notice {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 20px;
+  border-bottom: 1px solid var(--danger);
+  background: var(--surface);
+  font-size: 13px;
+}
+.integrity-notice > div { flex: 1; }
+.integrity-notice strong { color: var(--danger); }
+.integrity-notice p { margin-top: 4px; }
 .startup {
   display: grid;
   place-items: center;

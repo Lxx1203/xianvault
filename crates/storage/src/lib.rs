@@ -11,6 +11,7 @@ use tempfile::NamedTempFile;
 const APPLICATION_ID: i32 = i32::from_be_bytes(*b"XVLT");
 const SCHEMA_VERSION: i32 = 1;
 const MAX_DEVICE_FIELD_BYTES: usize = 16 * 1024;
+const MAX_SEAL_BYTES: usize = 256;
 pub const MAX_HEADER_BYTES: usize = 16 * 1024;
 pub const MAX_RECORDS: usize = 100_000;
 pub const MAX_BLOB_BYTES: usize = 1024 * 1024;
@@ -147,11 +148,54 @@ fn revoke_device_unlock(tx: &Transaction<'_>) -> Result<()> {
     Ok(())
 }
 
+// 可选的本地校验表，保持 v1 库头、条目和备份不变。缺表可能是旧库或校验数据被移除。
+// 表存在但不可读或行异常时，返回无效封装，使上层仍能展示逐条认证通过的数据并报警。
+fn read_seal(tx: &Transaction<'_>) -> Result<Option<Vec<u8>>> {
+    if !tx.table_exists(None, "record_integrity")? {
+        return Ok(None);
+    }
+    let seal = tx
+        .query_row(
+            "SELECT seal FROM record_integrity
+             WHERE id = 1 AND (SELECT count(*) FROM record_integrity) = 1",
+            [],
+            |row| match row.get_ref(0)? {
+                ValueRef::Blob(bytes) if bytes.len() <= MAX_SEAL_BYTES => Ok(bytes.to_vec()),
+                _ => Ok(Vec::new()),
+            },
+        )
+        .unwrap_or_default();
+    Ok(Some(seal))
+}
+
+fn write_seal(tx: &Transaction<'_>, seal: &[u8]) -> Result<()> {
+    check_size(seal.len(), MAX_SEAL_BYTES)?;
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS record_integrity (
+             id INTEGER PRIMARY KEY CHECK(id = 1),
+             seal BLOB NOT NULL
+         ) STRICT;",
+    )?;
+    if tx.execute(
+        "INSERT OR REPLACE INTO record_integrity (id, seal) VALUES (1, ?1)",
+        [seal],
+    )? != 1
+        || read_seal(tx)?.as_deref() != Some(seal)
+    {
+        return Err(Error::InvalidData);
+    }
+    Ok(())
+}
+
 const INSERT: &str = "INSERT INTO records (id, ciphertext) VALUES (?1, ?2)";
 
 impl Store {
     /// 在同目录临时库中提交完整快照，关闭连接后再发布。目标已存在时绝不替换。
     pub fn create(path: &Path, snapshot: &Snapshot) -> Result<Self> {
+        Self::create_with_seal(path, snapshot, None)
+    }
+
+    pub fn create_with_seal(path: &Path, snapshot: &Snapshot, seal: Option<&[u8]>) -> Result<Self> {
         check_size(snapshot.header.len(), MAX_HEADER_BYTES)?;
         if snapshot.records.len() > MAX_RECORDS {
             return Err(Error::TooLarge);
@@ -186,6 +230,9 @@ impl Store {
                 check_size(bytes, MAX_TOTAL_BYTES)?;
                 insert.execute(params![id, blob])?;
             }
+        }
+        if let Some(seal) = seal {
+            write_seal(&tx, seal)?;
         }
         tx.commit()?;
         db.close().map_err(|_| Error::Storage)?;
@@ -223,6 +270,10 @@ impl Store {
 
     /// 在同一读事务中取得库头和记录，防止备份跨越一次主密码修改。
     pub fn snapshot(&self) -> Result<Snapshot> {
+        self.snapshot_with_seal().map(|(snapshot, _)| snapshot)
+    }
+
+    pub fn snapshot_with_seal(&self) -> Result<(Snapshot, Option<Vec<u8>>)> {
         let tx = self.read_transaction()?;
         let header: Vec<u8> = tx.query_row("SELECT header FROM vault WHERE id = 1", [], |row| {
             row.get(0)
@@ -244,8 +295,9 @@ impl Store {
                 records.push((id, blob));
             }
         }
+        let seal = read_seal(&tx)?;
         tx.commit()?;
-        Ok(Snapshot { header, records })
+        Ok((Snapshot { header, records }, seal))
     }
 
     fn write_transaction(&mut self) -> Result<Transaction<'_>> {
@@ -314,25 +366,37 @@ impl Store {
         Ok(tx)
     }
 
-    pub fn insert(&mut self, id: &str, blob: &[u8]) -> Result<()> {
-        check_record(id, blob)?;
-        self.write_one(INSERT, params![id, blob])?.commit()?;
+    /// 用户核对旧库或异常库后才单独建立校验。写锁与版本检查确保内容仍为已核对的快照。
+    pub fn establish_seal(&mut self, seal: &[u8]) -> Result<()> {
+        let tx = self.write_transaction()?;
+        write_seal(&tx, seal)?;
+        tx.commit()?;
         Ok(())
     }
 
-    pub fn update(&mut self, id: &str, blob: &[u8]) -> Result<()> {
+    pub fn insert(&mut self, id: &str, blob: &[u8], seal: &[u8]) -> Result<()> {
         check_record(id, blob)?;
-        self.write_one(
+        let tx = self.write_one(INSERT, params![id, blob])?;
+        write_seal(&tx, seal)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn update(&mut self, id: &str, blob: &[u8], seal: &[u8]) -> Result<()> {
+        check_record(id, blob)?;
+        let tx = self.write_one(
             "UPDATE records SET ciphertext = ?2 WHERE id = ?1",
             params![id, blob],
-        )?
-        .commit()?;
+        )?;
+        write_seal(&tx, seal)?;
+        tx.commit()?;
         Ok(())
     }
 
-    pub fn delete(&mut self, id: &str) -> Result<()> {
-        self.write_one("DELETE FROM records WHERE id = ?1", [id])?
-            .commit()?;
+    pub fn delete(&mut self, id: &str, seal: &[u8]) -> Result<()> {
+        let tx = self.write_one("DELETE FROM records WHERE id = ?1", [id])?;
+        write_seal(&tx, seal)?;
+        tx.commit()?;
         Ok(())
     }
 

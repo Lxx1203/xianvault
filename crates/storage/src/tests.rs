@@ -18,22 +18,44 @@ fn writes_survive_reopen_and_invalid_updates_do_not_change_data() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("测试库.sqlite");
     let mut store = Store::create(&path, &fixture()).unwrap();
-    store.insert("id-2", &[3; 55]).unwrap();
-    store.delete("id-1").unwrap();
-    store.update("id-2", &[4; 56]).unwrap();
+    store.insert("id-2", &[3; 55], &[1]).unwrap();
+    store.delete("id-1", &[2]).unwrap();
+    store.update("id-2", &[4; 56], &[3]).unwrap();
     store.replace_header(&[5; 65]).unwrap();
-    assert_eq!(store.insert("id-2", &[6]), Err(Error::Conflict));
-    assert_eq!(store.update("id-3", &[7]), Err(Error::MissingRecord));
-    assert_eq!(store.delete("id-3"), Err(Error::MissingRecord));
+    assert_eq!(store.insert("id-2", &[6], &[4]), Err(Error::Conflict));
+    assert_eq!(store.update("id-3", &[7], &[5]), Err(Error::MissingRecord));
+    assert_eq!(store.delete("id-3", &[6]), Err(Error::MissingRecord));
     assert_eq!(store.replace_header(&[]), Err(Error::InvalidData));
     assert_eq!(
-        store.update("id-2", &vec![0; MAX_BLOB_BYTES + 1]),
+        store.update("id-2", &vec![0; MAX_BLOB_BYTES + 1], &[7]),
         Err(Error::TooLarge),
     );
     drop(store);
-    let snapshot = Store::open(&path).unwrap().snapshot().unwrap();
+    let (snapshot, seal) = Store::open(&path).unwrap().snapshot_with_seal().unwrap();
+    assert_eq!(seal, Some(vec![3]));
     assert_eq!(snapshot.header, vec![5; 65]);
     assert_eq!(snapshot.records, vec![("id-2".into(), vec![4; 56])]);
+}
+
+#[test]
+fn seal_and_records_roll_back_together_on_any_write_failure() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("atomic.sqlite");
+    let mut store = Store::create_with_seal(&path, &fixture(), Some(&[5])).unwrap();
+    // 校验写入出错时前面的条目修改也必须撤销。
+    assert_eq!(store.insert("id-2", &[6], &[]), Err(Error::InvalidData));
+    assert_eq!(store.update("id-1", &[6], &[]), Err(Error::InvalidData));
+    assert_eq!(store.delete("id-1", &[]), Err(Error::InvalidData));
+    // 两项都已写入但 COMMIT 失败。
+    store.db.busy_timeout(Duration::ZERO).unwrap();
+    let reader = Store::open(&path).unwrap();
+    let read = reader.read_transaction().unwrap();
+    assert_eq!(read_seal(&read).unwrap(), Some(vec![5]));
+    assert_eq!(store.update("id-1", &[7], &[8]), Err(Error::Conflict));
+    read.commit().unwrap();
+    let (snapshot, seal) = Store::open(&path).unwrap().snapshot_with_seal().unwrap();
+    assert_eq!(snapshot.records, fixture().records);
+    assert_eq!(seal, Some(vec![5]));
 }
 
 #[test]
@@ -67,10 +89,12 @@ fn interrupted_write_is_recovered_on_open() {
     if let Some(path) = std::env::var_os(CHILD) {
         let mut store = Store::create(Path::new(&path), &fixture()).unwrap();
         store.db.pragma_update(None, "cache_size", 1).unwrap();
-        let tx = store.db.transaction().unwrap();
+        store.establish_seal(&[7; 72]).unwrap();
+        let tx = store.write_transaction().unwrap();
         tx.execute("UPDATE vault SET header = X'00'", []).unwrap();
         tx.execute("UPDATE records SET ciphertext = zeroblob(65536)", [])
             .unwrap();
+        write_seal(&tx, &[8; 72]).unwrap();
         std::process::exit(0);
     }
     let dir = tempdir().unwrap();
@@ -82,7 +106,8 @@ fn interrupted_write_is_recovered_on_open() {
         .unwrap();
     assert!(child.status.success(), "{child:?}");
     assert!(dir.path().join("interrupted.sqlite-journal").exists());
-    let snapshot = Store::open(&path).unwrap().snapshot().unwrap();
+    let (snapshot, seal) = Store::open(&path).unwrap().snapshot_with_seal().unwrap();
+    assert_eq!(seal, Some(vec![7; 72]));
     assert_eq!(snapshot.header, fixture().header);
     assert_eq!(snapshot.records, fixture().records);
 }
@@ -107,7 +132,7 @@ fn stale_connection_cannot_write_or_back_up_a_different_session() {
     let mut second = Store::open(&path).unwrap();
     second.snapshot().unwrap();
     first.replace_header(&[7; 44]).unwrap();
-    assert_eq!(second.update("id-1", &[9]), Err(Error::Conflict));
+    assert_eq!(second.update("id-1", &[9], &[8]), Err(Error::Conflict));
     assert!(matches!(second.snapshot(), Err(Error::Conflict)));
     let snapshot = first.snapshot().unwrap();
     assert_eq!(snapshot.header, vec![7; 44]);

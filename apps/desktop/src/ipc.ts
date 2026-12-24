@@ -18,6 +18,7 @@ interface EntryList {
 export interface Opened extends EntryList {
   status: Status;
   lastBackup: number | null;
+  integrityWarning: "missing" | "mismatch" | null;
 }
 
 interface Commands {
@@ -30,6 +31,7 @@ interface Commands {
   restore: [{ password: string }, Opened | false];
   configure: [{ preferences: Preferences }, boolean];
   activity: [object, boolean];
+  confirmRecords: [object, boolean];
   changePassword: [{ current: string; password: string }, boolean];
   backup: [object, BackupSaved | false];
   verifyBackup: [{ password: string }, BackupInfo | false];

@@ -3772,8 +3772,10 @@ version = "0.1.0"
 dependencies = [
  "form_urlencoded",
  "getrandom 0.4.4",
+ "rusqlite",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "thiserror 2.0.21",
  "totp-rs",

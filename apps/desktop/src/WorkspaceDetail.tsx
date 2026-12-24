@@ -12,7 +12,7 @@ export function Avatar({ title }: { title: string }) {
   return <span aria-hidden="true" className={`ws-avatar ws-avatar-${tone}`}>{initial}</span>;
 }
 
-interface DetailProps extends Pick<WorkspaceProps, "onDetail" | "onReveal" | "onTotp"> {
+interface DetailProps extends Pick<WorkspaceProps, "onDetail" | "onReveal" | "onTotp" | "recordsReadOnly"> {
   id: string;
   modifier: string;
   modal: boolean;
@@ -26,7 +26,7 @@ interface DetailProps extends Pick<WorkspaceProps, "onDetail" | "onReveal" | "on
 }
 
 export function WorkspaceDetail({
-  id, onDetail, modifier, onEdit, modal, deleting, setDeleting,
+  id, onDetail, recordsReadOnly, modifier, onEdit, modal, deleting, setDeleting,
   onCopy, onFavorite, onDelete, onReveal, onTotp, onError,
 }: DetailProps) {
   const [detail, setDetail] = useState<Detail | null>(null);
@@ -110,15 +110,15 @@ export function WorkspaceDetail({
       <header className="ws-detail-actions">
         <span><KeyRound size={15} />登录信息</span>
         <button className="icon-btn" aria-label={favoriteLabel} title={favoriteLabel}
-          disabled={saving} onClick={() => toggleFavorite(detail)}>
+          disabled={recordsReadOnly || saving} onClick={() => toggleFavorite(detail)}>
           <Star size={18} className={detail.favorite ? "ws-star" : undefined}
             fill={detail.favorite ? "currentColor" : "none"} />
         </button>
-        <button className="btn ghost" disabled={saving} onClick={() => onEdit(detail)}>
+        <button className="btn ghost" disabled={recordsReadOnly || saving} onClick={() => onEdit(detail)}>
           <Pencil size={15} />编辑
         </button>
         <button className="icon-btn ws-remove" aria-label="删除条目" title="移入回收站"
-          disabled={saving} onClick={() => setDeleting(true)}>
+          disabled={recordsReadOnly || saving} onClick={() => setDeleting(true)}>
           <Trash2 size={17} />
         </button>
       </header>

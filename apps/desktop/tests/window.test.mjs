@@ -42,6 +42,7 @@ const type = (selector, text) => act(async () => {
 const token = code => ({ code, period: 30, expiresAt: (Math.floor(Date.now() / 30_000) + 1) * 30 });
 
 async function mount(t, {
+  integrityWarning = null, confirmRecords,
   available = false, enabled = false, pending, totp, backup, verifyBackup, purge, vaults = [vaultName],
   preferences = { theme: "light", idleMinutes: 5, clipboardSeconds: 30 }, configure, startup, shown,
 } = {}) {
@@ -74,6 +75,7 @@ async function mount(t, {
         preferences = next;
         return true;
       }
+      case "confirmRecords": await confirmRecords?.(); integrityWarning = null; return true;
       case "quick_shortcut": return null;
       case "open_quick": opened.push(args); return;
       case "touchIdStatus": return { available, enabled };
@@ -114,7 +116,7 @@ async function mount(t, {
       case "unlock":
       case "unlockTouchId": {
         activeVault = args.request.name;
-        const result = { status: status(), ...list(), lastBackup: null };
+        const result = { status: status(), ...list(), lastBackup: null, integrityWarning };
         return pending ? pending.promise.then(() => result) : result;
       }
       default: assert.fail(action);
@@ -172,6 +174,42 @@ test("睡眠时取消快捷解锁，迟到的指纹响应不能重新打开密�
   assert.ok(button("解锁密码库"));
   assert.deepEqual(opened, [{ session: null, hideMain: true }]);
   assert.equal(calls.filter(action => action === "unlockTouchId").length, 1);
+});
+
+for (const integrityWarning of ["missing", "mismatch"]) {
+  test(`完整性警告 ${integrityWarning} 保留可读条目，必须明确核对后才恢复写入`, async t => {
+    let fail = true;
+    const { calls } = await mount(t, { integrityWarning, confirmRecords: () => {
+      if (fail) throw "密码库发生冲突，请重新打开";
+    } });
+    await unlock();
+    assert.match(get('[role="alert"]').textContent, integrityWarning === "missing"
+      ? /旧版密码库.*移除/ : /删除或替换为旧版本/);
+    assert.match(get(".ws-detail").textContent, /personal/);
+    for (const action of ["新建", "编辑", "删除条目", "快捷搜索"]) assert.ok(button(action).disabled);
+    await click(button("已核对条目"));
+    await click(button("取消"));
+    assert.ok(!calls.includes("confirmRecords"));
+    await click(button("已核对条目"));
+    await click(button("信任当前条目并建立校验"));
+    assert.match(get('[role="alert"]').textContent, /密码库发生冲突/);
+    assert.ok(button("新建").disabled);
+    fail = false;
+    await click(button("信任当前条目并建立校验"));
+    assert.equal(get(".integrity-notice"), null);
+    assert.equal(button("新建").disabled, false);
+    assert.equal(button("快捷搜索").disabled, false);
+  });
+}
+
+test("快捷解锁遇到完整性警告会停留在主窗口", async t => {
+  const { opened } = await mount(t, { available: true, enabled: true, integrityWarning: "mismatch" });
+  await send("quick-unlock", true);
+  assert.deepEqual(opened, []);
+  assert.match(get('[role="alert"]').textContent, /完整性校验失败/);
+  await send("system-lock");
+  assert.equal(get(".integrity-notice"), null);
+  assert.ok(button("解锁密码库"));
 });
 
 test("浅色主题的星标和辅助文字达到对比度要求，深色主题保留原色", () => {

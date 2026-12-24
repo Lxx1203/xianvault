@@ -46,7 +46,7 @@ function counts(values: string[]) {
 export function Workspace({
   entries, matches, query, onQuery, onDetail, onReveal, onTotp, onCopy, onGenerate, onSave,
   onDelete, onSettings, onLock, onQuick, shortcut, settingsOpen, theme, onTheme, themePending,
-  trashCount, onListTrash, onRestoreEntry, onPurge,
+  trashCount, onListTrash, onRestoreEntry, onPurge, recordsReadOnly,
 }: WorkspaceProps) {
   const [filter, setFilter] = useState<Filter>({ kind: "all" });
   const [selected, setSelected] = useState<string | null>(null);
@@ -131,7 +131,7 @@ export function Workspace({
     if (command && (key === "k" || key === "f")) {
       search.current?.focus();
       search.current?.select();
-    } else if (command && key === "n") {
+    } else if (command && key === "n" && !recordsReadOnly) {
       setEditor(null);
     } else if (command && key === "c" && activeId) {
       // 用户已选中文本时保留系统的原生复制行为。
@@ -195,7 +195,7 @@ export function Workspace({
             </button>
           ))}
         </nav>
-        <button className="btn ghost ws-quick" onClick={onQuick}
+        <button className="btn ghost ws-quick" disabled={recordsReadOnly} onClick={onQuick}
           title={shortcut ? `快捷搜索 (${shortcut})` : "全局快捷键不可用，点击打开快捷搜索"}>
           <ScanSearch size={16} />快捷搜索{shortcut && <kbd>{shortcut}</kbd>}
         </button>
@@ -213,7 +213,7 @@ export function Workspace({
         <div className="ws-list-top">
           <div className="ws-list-title">
             <h1 className="ws-ellipsis" title={filterTitle(filter)}>{filterTitle(filter)}</h1>
-            <button className="btn primary" title={`新建条目 (${modifier} N)`} onClick={() => setEditor(null)}>
+            <button className="btn primary" title={`新建条目 (${modifier} N)`} disabled={recordsReadOnly} onClick={() => setEditor(null)}>
               <Plus size={16} />新建
             </button>
           </div>
@@ -245,7 +245,7 @@ export function Workspace({
         </div>
       </section>
       {activeId ? (
-        <WorkspaceDetail key={`${activeId}-${version}`} id={activeId} modifier={modifier} modal={modal}
+        <WorkspaceDetail recordsReadOnly={recordsReadOnly} key={`${activeId}-${version}`} id={activeId} modifier={modifier} modal={modal}
           onDetail={onDetail} onReveal={onReveal} onTotp={onTotp} onCopy={copy} onEdit={setEditor}
           onFavorite={async ({ hasTotp: _, ...entry }) => {
             await onSave({ ...entry, password: null, totp: null, favorite: !entry.favorite });
@@ -269,7 +269,7 @@ export function Workspace({
           ) : filter.kind === "favorites" ? (
             <button className="btn" onClick={() => choose({ kind: "all" })}>查看全部条目</button>
           ) : (
-            <button className="btn primary" onClick={() => setEditor(null)}><Plus size={16} />新建条目</button>
+            <button className="btn primary" disabled={recordsReadOnly} onClick={() => setEditor(null)}><Plus size={16} />新建条目</button>
           )}
         </section>
       )}
@@ -284,7 +284,7 @@ export function Workspace({
           onSave={save} onClose={() => setEditor(undefined)} />
       )}
       {trashOpen && (
-        <TrashDialog onListTrash={onListTrash} onRestoreEntry={onRestoreEntry} onPurge={onPurge}
+        <TrashDialog recordsReadOnly={recordsReadOnly} onListTrash={onListTrash} onRestoreEntry={onRestoreEntry} onPurge={onPurge}
           onClose={() => setTrashOpen(false)} />
       )}
       {notice && !modal && <div className="ws-toast" role={notice.error ? "alert" : "status"}>{notice.text}</div>}
