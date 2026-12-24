@@ -6,7 +6,7 @@ XianVault 是基于 Tauri 2、Rust、React 和 TypeScript 的本地桌面密码�
 
 ## 本地启动
 
-建议使用 Node.js 24、pnpm 12.29.0 和稳定版 Rust（至少 1.92）。桌面构建还需安装对应平台的 [Tauri 2 系统依赖](https://v2.tauri.app/start/prerequisites/)。
+建议使用 Node.js 24、pnpm 12.29.0 和稳定版 Rust（至少 1.92）。桌面构建还需安装对应平台的 [Tauri 2 系统依赖](https://v2.tauri.app/start/prerequisites/)。macOS 版使用 Xcode 工具链中的 `swiftc` 编译触控 ID 模块，最低系统版本为 macOS 10.15，以支持 [CryptoKit](https://developer.apple.com/documentation/cryptokit/secureenclave/p256/keyagreement/privatekey)。
 
 在仓库根目录运行以下命令。
 
@@ -31,7 +31,7 @@ pnpm dev
 
 在 XianVault 运行期间按 **⌥⌘K**（macOS）或 **Ctrl + Alt + K**（Windows / Linux X11），也可以选择托盘菜单或主窗口左下角的「快捷搜索」。如果系统不支持或快捷键注册失败，仍可用这两个入口。Linux 的全局快捷键依赖 X11，在 Wayland 下可能无法唤起。
 
-密码库已锁定时，先在主窗口输入主密码。解锁后自动打开快捷搜索。若主窗口原本隐藏，解锁或按 Esc 取消后会回到托盘。首次使用时请先创建密码库。
+密码库已锁定时，先在主窗口解锁。已开启触控 ID 的密码库会自动请求一次指纹验证，也可以使用主密码。解锁后自动打开快捷搜索。若主窗口原本隐藏，解锁或按 Esc 取消后会回到托盘。首次使用时请先创建密码库。
 
 | 快捷搜索操作 | 按键 |
 | --- | --- |
@@ -58,6 +58,14 @@ pnpm dev
 | 锁定 | ⌘ L | Ctrl + L |
 
 选中文本时保留系统复制行为。使用应用的复制按钮或密码复制快捷键时，Rust 直接写入系统剪贴板。定时清理、锁定或正常退出前会核对剪贴板内容，系统剪贴板历史仍可能保留副本。Linux 只能按文本比对，无法区分再次复制的相同内容。
+
+## 触控 ID 快速解锁（macOS）
+
+1. 在支持触控 ID 的 Mac 上录入指纹。用主密码打开密码库，前往「设置 → 触控 ID」，打开「使用触控 ID 解锁」，输入当前主密码，再按系统提示验证指纹。每个库需要单独开启。系统无法使用触控 ID 时，应用会隐藏该入口。
+2. 按 ⌘ L 锁定。点击解锁页的触控 ID 按钮，或按 ⌥⌘K 唤起快捷搜索。取消验证、暂时无法使用指纹或验证失败时，仍可输入主密码。
+3. 在同一设置页可关闭快速解锁。修改主密码会撤销当前库的授权。增删系统指纹后，使用主密码解锁，关闭并重新开启触控 ID。
+
+触控 ID 默认关闭。请仅在信任当前 macOS 用户已录入的全部指纹时启用。应用通过 [Apple 安全隔区](https://developer.apple.com/documentation/security/protecting-keys-with-the-secure-enclave) 和[当前指纹集访问控制](https://developer.apple.com/documentation/security/secaccesscontrolcreateflags/biometrycurrentset) 保护设备密钥。库中只额外保存设备句柄和加密封装的数据密钥，应用不保存主密码或指纹。加密备份不包含设备授权，恢复到新库后需重新开启。**请妥善记住主密码。**
 
 ## 备份与恢复
 
@@ -88,7 +96,7 @@ SQLite 保存加密条目、随机标识和受保护的库头。锁定会释放 
 | `pnpm --filter @xianvault/desktop tauri build --bundles app -- --locked` | 在 macOS 上生成 `target/release/bundle/macos/XianVault.app` |
 | `pnpm build:web` | 构建前端到 `apps/desktop/dist/` |
 | `pnpm typecheck` | 检查所有 TypeScript 包 |
-| `pnpm test:web` | 模拟 Tauri IPC，检查旧会话响应、快捷搜索和复制请求 |
+| `pnpm test:web` | 模拟 Tauri IPC，检查旧会话响应、触控 ID、快捷搜索和复制请求 |
 | `cargo fmt --all --check` | 检查 Rust 格式 |
 | `cargo clippy --workspace --all-targets --locked -- -D warnings` | 检查所有 Rust 目标 |
 | `cargo test --workspace --locked` | 运行 Rust 单元测试和[第一阶段集成测试](crates/vault-core/tests/lifecycle.rs) |

@@ -74,7 +74,7 @@ fn launch(app: &AppHandle) -> Result<(), String> {
     if let Some(epoch) = epoch {
         return show(app, epoch);
     }
-    // 只在主窗口输入主密码。解锁或取消后恢复原来的托盘状态。
+    // 主密码和触控 ID 验证都由主窗口发起。解锁或取消后恢复原来的托盘状态。
     let main = tray::main_window(app).map_err(|_| OPEN_ERROR)?;
     let hidden = !main.is_visible().map_err(|_| OPEN_ERROR)?;
     tray::show_main_window(app).map_err(|_| OPEN_ERROR)?;
@@ -261,6 +261,10 @@ mod tests {
             json!({"action":"detail","id":"demo"}),
             json!({"action":"delete","id":"demo"}),
             json!({"action":"unlock","name":ORIGINAL,"password":"test"}),
+            json!({"action":"unlockTouchId","name":ORIGINAL}),
+            json!({"action":"touchIdStatus","name":ORIGINAL}),
+            json!({"action":"enableTouchId","password":"test"}),
+            json!({"action":"disableTouchId"}),
             json!({"action":"search","query":"","session":2}),
             json!({"action":"copy","id":"demo","field":"notes"}),
         ] {

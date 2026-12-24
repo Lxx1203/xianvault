@@ -10,6 +10,7 @@ const KEY_BYTES: usize = 32;
 const NONCE_BYTES: usize = 24;
 /// 密文由加密后的内容、16 字节认证标签和 24 字节随机 nonce 组成。
 pub const SEAL_OVERHEAD: usize = 16 + NONCE_BYTES;
+const WRAPPED_KEY_BYTES: usize = KEY_BYTES + SEAL_OVERHEAD;
 
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -86,10 +87,10 @@ pub fn rewrap(header: &Header, key: &DataKey, new_password: &str) -> Result<Head
 }
 
 impl Header {
-    fn validate(&self) -> Result<(), Error> {
+    pub fn validate(&self) -> Result<(), Error> {
         if self.format != FORMAT
             || self.argon2id != KDF
-            || self.wrapped_key.len() != KEY_BYTES + SEAL_OVERHEAD
+            || self.wrapped_key.len() != WRAPPED_KEY_BYTES
             || self.vault_id.len() != 32
             || !self
                 .vault_id
@@ -131,6 +132,40 @@ fn wrap(vault_id: String, key: &DataKey, password: &str) -> Result<Header, Error
 
 fn key_aad(vault_id: &str) -> String {
     format!("XianVault/{FORMAT}/key/{vault_id}")
+}
+
+// 认证原始库头（含主密码封装），长度前缀明确区分库头和不透明的二进制句柄。
+fn device_aad(header: &[u8], handle: &[u8]) -> Result<Vec<u8>, Error> {
+    if header.is_empty() || handle.is_empty() {
+        return Err(Error::InvalidFormat);
+    }
+    let mut aad = format!("XianVault/{FORMAT}/device/{}/", header.len()).into_bytes();
+    aad.extend_from_slice(header);
+    aad.extend_from_slice(handle);
+    Ok(aad)
+}
+
+/// 仅供本机设备授权使用，设备密钥由宿主借出，不随封装保存。
+pub fn wrap_for_device(
+    key: &DataKey,
+    header: &[u8],
+    handle: &[u8],
+    device_key: &[u8; KEY_BYTES],
+) -> Result<Vec<u8>, Error> {
+    encrypt(device_key, &device_aad(header, handle)?, &key.0)
+}
+
+/// header 必须是已通过格式检查的库头原始字节。
+pub fn unlock_with_device(
+    header: &[u8],
+    handle: &[u8],
+    device_key: &[u8; KEY_BYTES],
+    wrapped: &[u8],
+) -> Result<DataKey, Error> {
+    if wrapped.len() != WRAPPED_KEY_BYTES {
+        return Err(Error::InvalidFormat);
+    }
+    decrypt(device_key, &device_aad(header, handle)?, wrapped).map(DataKey)
 }
 
 // 将库标识的字节长度一起纳入认证，确保不同的标识组合不会生成同一串认证数据。
@@ -263,6 +298,47 @@ mod tests {
         assert!(open(&key, "other", "record", &first).is_err());
         assert!(open(&key, "vault", "different", &first).is_err());
         assert!(open(&key, "vault", "backup", &first).is_err());
+    }
+
+    #[test]
+    fn device_wrap_authenticates_header_and_handle_in_its_own_domain() {
+        let key = DataKey(Zeroizing::new(vec![1; KEY_BYTES]));
+        let device = [2; KEY_BYTES];
+        let header = b"header";
+        let handle = b"/opaque\0\xff";
+        let first = wrap_for_device(&key, header, handle, &device).unwrap();
+        let second = wrap_for_device(&key, header, handle, &device).unwrap();
+        assert_eq!(first.len(), KEY_BYTES + SEAL_OVERHEAD);
+        assert_ne!(
+            first.last_chunk::<NONCE_BYTES>(),
+            second.last_chunk::<NONCE_BYTES>()
+        );
+        let unlocked = unlock_with_device(header, handle, &device, &first).unwrap();
+        let sealed = seal(&key, "vault", "record", b"test").unwrap();
+        assert_eq!(
+            open(&unlocked, "vault", "record", &sealed)
+                .unwrap()
+                .as_slice(),
+            b"test"
+        );
+
+        assert!(unlock_with_device(b"header/", &handle[1..], &device, &first).is_err());
+        assert!(unlock_with_device(header, b"other", &device, &first).is_err());
+        assert!(decrypt(&device, key_aad("vault").as_bytes(), &first).is_err());
+        assert!(decrypt(&device, record_aad("vault", "backup").as_bytes(), &first).is_err());
+    }
+
+    #[test]
+    fn device_unwrap_rejects_even_authenticated_keys_of_the_wrong_size() {
+        let device = [2; KEY_BYTES];
+        let aad = device_aad(b"header", b"handle").unwrap();
+        for len in [0, KEY_BYTES - 1, KEY_BYTES + 1] {
+            let wrapped = encrypt(&device, &aad, &vec![1; len]).unwrap();
+            assert!(matches!(
+                unlock_with_device(b"header", b"handle", &device, &wrapped),
+                Err(Error::InvalidFormat)
+            ));
+        }
     }
 
     #[test]

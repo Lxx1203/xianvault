@@ -1,7 +1,8 @@
-//! SQLite 只接收受保护的库头、随机记录标识和密文。业务字段的认证由 vault-core 负责。
+//! SQLite 只接收受保护的库头、随机记录标识、密文和可选的设备授权。业务字段的认证由 vault-core 负责。
 
 use rusqlite::{
-    Connection, OpenFlags, Params, TransactionBehavior, config::DbConfig, limits::Limit, params,
+    Connection, OpenFlags, Params, Transaction, TransactionBehavior, config::DbConfig,
+    limits::Limit, params, types::ValueRef,
 };
 use std::io::ErrorKind;
 use std::path::Path;
@@ -9,6 +10,7 @@ use tempfile::NamedTempFile;
 
 const APPLICATION_ID: i32 = i32::from_be_bytes(*b"XVLT");
 const SCHEMA_VERSION: i32 = 1;
+const MAX_DEVICE_FIELD_BYTES: usize = 16 * 1024;
 pub const MAX_HEADER_BYTES: usize = 16 * 1024;
 pub const MAX_RECORDS: usize = 100_000;
 pub const MAX_BLOB_BYTES: usize = 1024 * 1024;
@@ -46,7 +48,9 @@ impl From<rusqlite::Error> for Error {
 }
 
 type Result<T> = std::result::Result<T, Error>;
+type DeviceUnlock = (Vec<u8>, Vec<u8>);
 
+/// 仅包含可移植的库数据，设备授权始终留在原库。
 pub struct Snapshot {
     pub header: Vec<u8>,
     pub records: Vec<(String, Vec<u8>)>,
@@ -100,6 +104,47 @@ fn check_record(id: &str, blob: &[u8]) -> Result<()> {
 
 fn data_version(db: &Connection) -> Result<i64> {
     Ok(db.query_row("PRAGMA data_version", [], |row| row.get(0))?)
+}
+
+fn has_device_table(tx: &Transaction<'_>) -> Result<bool> {
+    Ok(tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema
+         WHERE name = 'device_unlock' COLLATE NOCASE AND type IN ('table', 'view'))",
+        [],
+        |row| row.get(0),
+    )?)
+}
+
+fn read_device_unlock(tx: &Transaction<'_>) -> Result<Option<DeviceUnlock>> {
+    if !has_device_table(tx)? {
+        return Ok(None);
+    }
+    // 即使表约束损坏，也不能忽略非法 id 或额外的行。
+    let mut query = tx.prepare("SELECT id, handle, wrapped FROM device_unlock LIMIT 2")?;
+    let mut rows = query.query([])?;
+    let Some(row) = rows.next()? else {
+        return Ok(None);
+    };
+    let (ValueRef::Integer(1), ValueRef::Blob(handle), ValueRef::Blob(wrapped)) =
+        (row.get_ref(0)?, row.get_ref(1)?, row.get_ref(2)?)
+    else {
+        return Err(Error::InvalidData);
+    };
+    check_size(handle.len(), MAX_DEVICE_FIELD_BYTES)?;
+    check_size(wrapped.len(), MAX_DEVICE_FIELD_BYTES)?;
+    let device = (handle.to_vec(), wrapped.to_vec());
+    if rows.next()?.is_some() {
+        return Err(Error::InvalidData);
+    }
+    Ok(Some(device))
+}
+
+fn revoke_device_unlock(tx: &Transaction<'_>) -> Result<()> {
+    // 不读取损坏的授权也能禁用。保留 WHERE，避免 SQLite 对空表执行整表截断写入。
+    if has_device_table(tx)? {
+        tx.execute("DELETE FROM device_unlock WHERE 1", [])?;
+    }
+    Ok(())
 }
 
 const INSERT: &str = "INSERT INTO records (id, ciphertext) VALUES (?1, ?2)";
@@ -168,12 +213,17 @@ impl Store {
         Ok(Self { db, data_version })
     }
 
-    /// 在同一读事务中取得库头和记录，防止备份跨越一次主密码修改。
-    pub fn snapshot(&self) -> Result<Snapshot> {
+    fn read_transaction(&self) -> Result<Transaction<'_>> {
         let tx = self.db.unchecked_transaction()?;
         if data_version(&tx)? != self.data_version {
             return Err(Error::Conflict);
         }
+        Ok(tx)
+    }
+
+    /// 在同一读事务中取得库头和记录，防止备份跨越一次主密码修改。
+    pub fn snapshot(&self) -> Result<Snapshot> {
+        let tx = self.read_transaction()?;
         let header: Vec<u8> = tx.query_row("SELECT header FROM vault WHERE id = 1", [], |row| {
             row.get(0)
         })?;
@@ -198,7 +248,7 @@ impl Store {
         Ok(Snapshot { header, records })
     }
 
-    fn write(&mut self, sql: &str, values: impl Params) -> Result<()> {
+    fn write_transaction(&mut self) -> Result<Transaction<'_>> {
         // 先取得写锁再检查其他连接是否提交过数据，避免覆盖旧会话看不到的修改。
         let tx = self
             .db
@@ -206,6 +256,50 @@ impl Store {
         if data_version(&tx)? != self.data_version {
             return Err(Error::Conflict);
         }
+        Ok(tx)
+    }
+
+    /// 仅在显式开启时创建可选表，旧版 v1 密码库无需迁移。
+    pub fn set_device_unlock(&mut self, handle: &[u8], wrapped: &[u8]) -> Result<()> {
+        check_size(handle.len(), MAX_DEVICE_FIELD_BYTES)?;
+        check_size(wrapped.len(), MAX_DEVICE_FIELD_BYTES)?;
+        let tx = self.write_transaction()?;
+        let sql = if read_device_unlock(&tx)?.is_some() {
+            "UPDATE device_unlock SET handle = ?1, wrapped = ?2 WHERE id = 1"
+        } else {
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS device_unlock (
+                     id INTEGER PRIMARY KEY CHECK(id = 1),
+                     handle BLOB NOT NULL CHECK(length(handle) BETWEEN 1 AND 16384),
+                     wrapped BLOB NOT NULL CHECK(length(wrapped) BETWEEN 1 AND 16384)
+                 ) STRICT;",
+            )?;
+            "INSERT INTO device_unlock (id, handle, wrapped) VALUES (1, ?1, ?2)"
+        };
+        if tx.execute(sql, params![handle, wrapped])? != 1 {
+            return Err(Error::InvalidData);
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// 依次返回设备句柄和设备包裹的密钥。
+    pub fn device_unlock(&self) -> Result<Option<DeviceUnlock>> {
+        let tx = self.read_transaction()?;
+        let device = read_device_unlock(&tx)?;
+        tx.commit()?;
+        Ok(device)
+    }
+
+    pub fn clear_device_unlock(&mut self) -> Result<()> {
+        let tx = self.write_transaction()?;
+        revoke_device_unlock(&tx)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn write_one(&mut self, sql: &str, values: impl Params) -> Result<Transaction<'_>> {
+        let tx = self.write_transaction()?;
         if tx.execute(sql, values)? != 1 {
             return Err(Error::MissingRecord);
         }
@@ -217,30 +311,37 @@ impl Store {
         if count > MAX_RECORDS as i64 || bytes > MAX_TOTAL_BYTES as i64 {
             return Err(Error::TooLarge);
         }
-        tx.commit()?;
-        Ok(())
+        Ok(tx)
     }
 
     pub fn insert(&mut self, id: &str, blob: &[u8]) -> Result<()> {
         check_record(id, blob)?;
-        self.write(INSERT, params![id, blob])
+        self.write_one(INSERT, params![id, blob])?.commit()?;
+        Ok(())
     }
 
     pub fn update(&mut self, id: &str, blob: &[u8]) -> Result<()> {
         check_record(id, blob)?;
-        self.write(
+        self.write_one(
             "UPDATE records SET ciphertext = ?2 WHERE id = ?1",
             params![id, blob],
-        )
+        )?
+        .commit()?;
+        Ok(())
     }
 
     pub fn delete(&mut self, id: &str) -> Result<()> {
-        self.write("DELETE FROM records WHERE id = ?1", [id])
+        self.write_one("DELETE FROM records WHERE id = ?1", [id])?
+            .commit()?;
+        Ok(())
     }
 
     pub fn replace_header(&mut self, header: &[u8]) -> Result<()> {
         check_size(header.len(), MAX_HEADER_BYTES)?;
-        self.write("UPDATE vault SET header = ?1 WHERE id = 1", [header])
+        let tx = self.write_one("UPDATE vault SET header = ?1 WHERE id = 1", [header])?;
+        revoke_device_unlock(&tx)?;
+        tx.commit()?;
+        Ok(())
     }
 }
 

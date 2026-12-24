@@ -1,5 +1,6 @@
 use super::*;
 use std::fs;
+use std::time::Duration;
 use tempfile::tempdir;
 
 fn fixture() -> Snapshot {
@@ -111,4 +112,187 @@ fn stale_connection_cannot_write_or_back_up_a_different_session() {
     let snapshot = first.snapshot().unwrap();
     assert_eq!(snapshot.header, vec![7; 44]);
     assert_eq!(snapshot.records, fixture().records);
+}
+
+#[test]
+fn device_unlock_is_lazy_and_does_not_modify_unregistered_v1_vaults() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("v1.sqlite");
+    let mut store = Store::create(&path, &fixture()).unwrap();
+    assert!(!store.db.table_exists(None, "device_unlock").unwrap());
+    store.replace_header(&[3]).unwrap();
+    assert!(!store.db.table_exists(None, "device_unlock").unwrap());
+    let original = fs::read(&path).unwrap();
+
+    // 既有 v1 只有 vault 和 records，读取和关闭设备授权都不应影响其他会话。
+    let mut reopened = Store::open(&path).unwrap();
+    assert_eq!(reopened.device_unlock(), Ok(None));
+    reopened.clear_device_unlock().unwrap();
+    assert_eq!(
+        reopened.set_device_unlock(&[], &[1]),
+        Err(Error::InvalidData)
+    );
+    assert_eq!(fs::read(&path).unwrap(), original);
+    assert_eq!(store.device_unlock(), Ok(None));
+    reopened.set_device_unlock(&[1], &[2]).unwrap();
+    assert_eq!(
+        reopened
+            .db
+            .query_row("PRAGMA user_version", [], |r| r.get::<_, i32>(0))
+            .unwrap(),
+        1
+    );
+}
+
+#[test]
+fn device_unlock_survives_reopen_and_stays_out_of_snapshots() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("vault");
+    let mut store = Store::create(&path, &fixture()).unwrap();
+    let handle = vec![0x91; MAX_DEVICE_FIELD_BYTES];
+    let wrapped = vec![0x82; MAX_DEVICE_FIELD_BYTES];
+    store.set_device_unlock(&[1], &[2]).unwrap();
+    store.set_device_unlock(&handle, &wrapped).unwrap();
+    drop(store);
+
+    let mut store = Store::open(&path).unwrap();
+    assert_eq!(store.device_unlock().unwrap(), Some((handle, wrapped)));
+    let snapshot = store.snapshot().unwrap();
+    assert_eq!(snapshot.header, fixture().header);
+    assert_eq!(snapshot.records, fixture().records);
+    let restored = Store::create(&dir.path().join("restored"), &snapshot).unwrap();
+    assert_eq!(restored.device_unlock(), Ok(None));
+    assert!(!restored.db.table_exists(None, "device_unlock").unwrap());
+
+    store.clear_device_unlock().unwrap();
+    let observer = Store::open(&path).unwrap();
+    assert_eq!(observer.device_unlock(), Ok(None));
+    store.clear_device_unlock().unwrap();
+    assert_eq!(observer.device_unlock(), Ok(None));
+    store.set_device_unlock(&[3], &[4]).unwrap();
+    assert_eq!(store.device_unlock(), Ok(Some((vec![3], vec![4]))));
+}
+
+#[test]
+fn invalid_device_fields_cannot_replace_an_existing_registration() {
+    let dir = tempdir().unwrap();
+    let mut store = Store::create(&dir.path().join("vault"), &fixture()).unwrap();
+    store.set_device_unlock(&[1], &[2]).unwrap();
+    for (field, error) in [
+        (vec![], Error::InvalidData),
+        (vec![0; MAX_DEVICE_FIELD_BYTES + 1], Error::TooLarge),
+    ] {
+        assert_eq!(store.set_device_unlock(&field, &[4]).unwrap_err(), error);
+        assert_eq!(store.set_device_unlock(&[3], &field).unwrap_err(), error);
+    }
+    assert_eq!(store.device_unlock(), Ok(Some((vec![1], vec![2]))));
+}
+
+#[test]
+fn malformed_registrations_are_rejected_but_can_be_disabled() {
+    let dir = tempdir().unwrap();
+    let mut store = Store::create(&dir.path().join("vault"), &fixture()).unwrap();
+    // 模拟约束缺失的外部文件，不能只依赖 CREATE TABLE 中的检查。
+    store
+        .db
+        .execute_batch("CREATE TABLE device_unlock (id, handle, wrapped)")
+        .unwrap();
+    for (values, error) in [
+        ("(2, X'01', X'02')", Error::InvalidData),
+        ("('1', X'01', X'02')", Error::InvalidData),
+        ("(1, NULL, X'02')", Error::InvalidData),
+        ("(1, X'01', 'text')", Error::InvalidData),
+        ("(1, X'', X'02')", Error::InvalidData),
+        ("(1, X'01', X'')", Error::InvalidData),
+        ("(1, zeroblob(16385), X'02')", Error::TooLarge),
+        ("(1, X'01', zeroblob(16385))", Error::TooLarge),
+        ("(1, X'01', X'02'), (1, X'03', X'04')", Error::InvalidData),
+    ] {
+        store
+            .db
+            .execute(&format!("INSERT INTO device_unlock VALUES {values}"), [])
+            .unwrap();
+        assert_eq!(store.device_unlock().unwrap_err(), error, "{values}");
+        assert_eq!(store.set_device_unlock(&[3], &[4]).unwrap_err(), error);
+        store.clear_device_unlock().unwrap();
+        assert_eq!(store.device_unlock(), Ok(None));
+    }
+}
+
+#[test]
+fn stale_connections_cannot_read_reinstate_or_revoke_device_unlock() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("vault");
+    let mut store = Store::create(&path, &fixture()).unwrap();
+    let mut stale = Store::open(&path).unwrap();
+    store.set_device_unlock(&[1], &[2]).unwrap();
+    assert_eq!(stale.device_unlock(), Err(Error::Conflict));
+    assert_eq!(stale.set_device_unlock(&[3], &[4]), Err(Error::Conflict));
+    assert_eq!(stale.clear_device_unlock(), Err(Error::Conflict));
+    assert_eq!(stale.replace_header(&[5]), Err(Error::Conflict));
+    assert_eq!(store.device_unlock(), Ok(Some((vec![1], vec![2]))));
+
+    let mut stale = Store::open(&path).unwrap();
+    store.clear_device_unlock().unwrap();
+    assert_eq!(stale.device_unlock(), Err(Error::Conflict));
+    assert_eq!(stale.set_device_unlock(&[1], &[2]), Err(Error::Conflict));
+    assert_eq!(store.device_unlock(), Ok(None));
+}
+
+#[test]
+fn device_writes_conflict_under_another_write_lock() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("vault");
+    let mut store = Store::create(&path, &fixture()).unwrap();
+    let mut other = Store::open(&path).unwrap();
+    let _lock = other.write_transaction().unwrap();
+    store.db.busy_timeout(Duration::ZERO).unwrap();
+    assert_eq!(store.set_device_unlock(&[1], &[2]), Err(Error::Conflict));
+    assert_eq!(store.clear_device_unlock(), Err(Error::Conflict));
+    assert_eq!(store.device_unlock(), Ok(None));
+    assert!(!store.db.table_exists(None, "device_unlock").unwrap());
+}
+
+#[test]
+fn header_and_device_revocation_commit_or_roll_back_together() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("vault");
+    let mut store = Store::create(&path, &fixture()).unwrap();
+    store.db.busy_timeout(Duration::ZERO).unwrap();
+    store.set_device_unlock(&[1], &[2]).unwrap();
+    let observer = Store::open(&path).unwrap();
+    // 持有读锁，允许写事务修改库头并撤销授权，但阻止其提交。
+    let read = observer.read_transaction().unwrap();
+    assert!(read_device_unlock(&read).unwrap().is_some());
+    assert_eq!(store.replace_header(&[5]), Err(Error::Conflict));
+    read.commit().unwrap();
+    assert_eq!(observer.snapshot().unwrap().header, fixture().header);
+    assert_eq!(observer.device_unlock(), Ok(Some((vec![1], vec![2]))));
+
+    store.replace_header(&[5]).unwrap();
+    assert_eq!(observer.device_unlock(), Err(Error::Conflict));
+    let reopened = Store::open(&path).unwrap();
+    assert_eq!(reopened.snapshot().unwrap().header, vec![5]);
+    assert_eq!(reopened.device_unlock(), Ok(None));
+}
+
+#[test]
+fn revocation_failure_rolls_back_the_header_update() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("vault");
+    let mut store = Store::create(&path, &fixture()).unwrap();
+    store.set_device_unlock(&[1], &[2]).unwrap();
+    // 只让撤销语句失败，捕获先提交库头、再单独撤销的错误实现。
+    store
+        .db
+        .execute_batch(
+            "PRAGMA foreign_keys = ON;
+             CREATE TABLE blocker (id INTEGER REFERENCES device_unlock(id));
+             INSERT INTO blocker VALUES (1);",
+        )
+        .unwrap();
+    assert_eq!(store.replace_header(&[5]), Err(Error::Conflict));
+    let reopened = Store::open(&path).unwrap();
+    assert_eq!(reopened.snapshot().unwrap().header, fixture().header);
+    assert_eq!(reopened.device_unlock(), Ok(Some((vec![1], vec![2]))));
 }

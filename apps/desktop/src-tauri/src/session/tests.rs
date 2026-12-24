@@ -120,9 +120,36 @@ fn restoring_cannot_replace_original_or_reopen_a_locked_session() {
 fn parameters_do_not_grant_filesystem_access() {
     for request in [
         json!({"action":"restore","password":MASTER,"path":"/tmp/example"}),
+        json!({"action":"unlockTouchId","name":ORIGINAL,"key":[0,0]}),
+        json!({"action":"enableTouchId","password":MASTER,"handle":[1,2,3]}),
         json!({"action":"copy","id":"id","field":"notes"}),
         json!({"action":"configure","preferences":{"idleMinutes":1,"clipboardSeconds":0,"theme":"invalid"}}),
     ] {
         assert!(serde_json::from_value::<Request>(request).is_err());
     }
+}
+
+#[test]
+fn touch_id_status_only_exposes_flags_for_a_local_vault() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Session::new(Library::new(dir.path().to_owned()).unwrap());
+    let epoch = create(&mut s);
+    let status = |name| json!({"action":"touchIdStatus", "name":name});
+    let result = send(&mut s, epoch, status(ORIGINAL), None).unwrap();
+    assert_eq!(result.as_object().unwrap().len(), 2);
+    assert!(result["available"].is_boolean());
+    assert_eq!(result["enabled"], false);
+    assert!(send(&mut s, epoch, status("../other.sqlite3"), None).is_err());
+    let locked = s.reset().unwrap();
+    assert!(send(&mut s, epoch, status(ORIGINAL), None).is_err());
+    assert!(
+        send(
+            &mut s,
+            locked.session,
+            json!({"action":"disableTouchId"}),
+            None
+        )
+        .is_err()
+    );
+    assert!(send(&mut s, locked.session, status(ORIGINAL), None).is_ok());
 }

@@ -9,6 +9,15 @@ const MASTER: &str = "Demo-master-before-7zC!";
 const NEW_MASTER: &str = "Demo-master-after-6vU!";
 const ALICE: &str = "alice-demo-9qX";
 const BOB: &str = "bob-demo-3hT";
+const HANDLE: &[u8] = b"test-device\0\xff";
+const DEVICE_KEY: [u8; 32] = [0x5a; 32];
+
+fn enroll(vault: &mut Vault, password: &str) {
+    let authorization = vault.authorize_device(password).unwrap();
+    vault
+        .enable_device(authorization, HANDLE, &DEVICE_KEY)
+        .unwrap();
+}
 
 fn login(username: &str) -> EntryInput {
     EntryInput {
@@ -191,11 +200,128 @@ fn copying_a_valid_ciphertext_to_another_record_blocks_unlock() {
     let mut vault = Vault::create(&path, MASTER).unwrap();
     vault.save(login(ALICE)).unwrap();
     vault.save(login(BOB)).unwrap();
+    enroll(&mut vault, MASTER);
     drop(vault);
 
     let mut store = Store::open(&path).unwrap();
     let records = store.snapshot().unwrap().records;
-    store.update(&records[0].0, &records[1].1).unwrap();
+    store.update(&records[1].0, &records[0].1).unwrap();
     drop(store);
     assert!(Vault::unlock(&path, MASTER).is_err());
+    assert!(Vault::unlock_with_device(&path, HANDLE, &DEVICE_KEY).is_err());
+}
+
+#[test]
+fn empty_vault_requires_an_intact_device_wrap_and_exact_header_bytes() {
+    let directory = tempdir().unwrap();
+    let path = directory.path().join("vault.sqlite");
+    let mut vault = Vault::create(&path, MASTER).unwrap();
+    assert!(vault.authorize_device(NEW_MASTER).is_err());
+    assert_eq!(Vault::device_handle(&path).unwrap(), None);
+    assert!(Vault::unlock_with_device(&path, HANDLE, &DEVICE_KEY).is_err());
+    enroll(&mut vault, MASTER);
+    drop(vault);
+
+    assert_eq!(
+        Vault::device_handle(&path).unwrap().as_deref(),
+        Some(HANDLE)
+    );
+    assert!(Vault::unlock_with_device(&path, HANDLE, &DEVICE_KEY).is_ok());
+    assert!(Vault::unlock_with_device(&path, HANDLE, &[0; 32]).is_err());
+    assert!(
+        !fs::read(&path)
+            .unwrap()
+            .windows(DEVICE_KEY.len())
+            .any(|w| w == DEVICE_KEY)
+    );
+
+    let mut store = Store::open(&path).unwrap();
+    let (_, wrapped) = store.device_unlock().unwrap().unwrap();
+    // 系统弹框前取得的旧句柄和替换后的句柄都不得放行。
+    store.set_device_unlock(b"other", &wrapped).unwrap();
+    assert!(Vault::unlock_with_device(&path, HANDLE, &DEVICE_KEY).is_err());
+    assert!(Vault::unlock_with_device(&path, b"other", &DEVICE_KEY).is_err());
+    let mut damaged = wrapped.clone();
+    damaged[0] ^= 1;
+    store.set_device_unlock(HANDLE, &damaged).unwrap();
+    assert!(Vault::unlock_with_device(&path, HANDLE, &DEVICE_KEY).is_err());
+    store.set_device_unlock(HANDLE, &wrapped[1..]).unwrap();
+    assert!(Vault::unlock_with_device(&path, HANDLE, &DEVICE_KEY).is_err());
+
+    let mut header = store.snapshot().unwrap().header;
+    header.push(b' ');
+    store.replace_header(&header).unwrap();
+    store.set_device_unlock(HANDLE, &wrapped).unwrap();
+    assert!(Vault::unlock_with_device(&path, HANDLE, &DEVICE_KEY).is_err());
+    let mut vault = Vault::unlock(&path, MASTER).unwrap();
+    enroll(&mut vault, MASTER);
+    assert!(Vault::unlock_with_device(&path, HANDLE, &DEVICE_KEY).is_ok());
+}
+
+#[test]
+fn late_device_authorizations_cannot_replace_or_reinstate_an_enrollment() {
+    let directory = tempdir().unwrap();
+    let path = directory.path().join("vault.sqlite");
+    let mut vault = Vault::create(&path, MASTER).unwrap();
+    let first = vault.authorize_device(MASTER).unwrap();
+    enroll(&mut vault, MASTER);
+    assert!(vault.enable_device(first, b"other", &[1; 32]).is_err());
+    assert!(Vault::unlock_with_device(&path, HANDLE, &DEVICE_KEY).is_ok());
+
+    let pending = vault.authorize_device(MASTER).unwrap();
+    vault.disable_device().unwrap();
+    assert!(vault.enable_device(pending, HANDLE, &DEVICE_KEY).is_err());
+    assert_eq!(Vault::device_handle(&path).unwrap(), None);
+    assert!(Vault::unlock_with_device(&path, HANDLE, &DEVICE_KEY).is_err());
+    assert!(Vault::unlock(&path, MASTER).is_ok());
+}
+
+#[test]
+fn device_authorization_cannot_follow_a_backup_or_survive_password_rotation() {
+    let directory = tempdir().unwrap();
+    let path = directory.path().join("vault.sqlite");
+    let backup = directory.path().join("vault.xvbackup");
+    let copy = directory.path().join("restored.sqlite");
+    let mut vault = Vault::create(&path, MASTER).unwrap();
+    vault.save(login(ALICE)).unwrap();
+    vault.save(login(BOB)).unwrap();
+    enroll(&mut vault, MASTER);
+    drop(vault);
+
+    let mut vault = Vault::unlock_with_device(&path, HANDLE, &DEVICE_KEY).unwrap();
+    check_accounts(&vault);
+    vault.backup(&backup).unwrap();
+    let mut restored = Vault::restore(&backup, &copy, MASTER).unwrap();
+    check_accounts(&restored);
+    let cross_vault = vault.authorize_device(MASTER).unwrap();
+    assert!(
+        restored
+            .enable_device(cross_vault, HANDLE, &DEVICE_KEY)
+            .is_err()
+    );
+    assert_eq!(Vault::device_handle(&copy).unwrap(), None);
+    assert!(Vault::unlock_with_device(&copy, HANDLE, &DEVICE_KEY).is_err());
+
+    let (_, wrapped) = Store::open(&path)
+        .unwrap()
+        .device_unlock()
+        .unwrap()
+        .unwrap();
+    let pending = vault.authorize_device(MASTER).unwrap();
+    vault.change_password(MASTER, NEW_MASTER).unwrap();
+    assert!(vault.enable_device(pending, HANDLE, &DEVICE_KEY).is_err());
+    assert_eq!(Vault::device_handle(&path).unwrap(), None);
+    assert!(Vault::unlock_with_device(&path, HANDLE, &DEVICE_KEY).is_err());
+    drop(vault);
+
+    // 改密后库 ID 和条目密钥保持不变，放回旧设备封装也必须失败。
+    Store::open(&path)
+        .unwrap()
+        .set_device_unlock(HANDLE, &wrapped)
+        .unwrap();
+    assert!(Vault::unlock_with_device(&path, HANDLE, &DEVICE_KEY).is_err());
+    assert!(Vault::unlock(&path, MASTER).is_err());
+    let mut vault = Vault::unlock(&path, NEW_MASTER).unwrap();
+    enroll(&mut vault, NEW_MASTER);
+    check_accounts(&Vault::unlock_with_device(&path, HANDLE, &DEVICE_KEY).unwrap());
 }

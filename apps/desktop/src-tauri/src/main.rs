@@ -4,6 +4,8 @@ mod clipboard;
 mod library;
 mod quick;
 mod session;
+#[cfg(target_os = "macos")]
+mod touch_id;
 mod tray;
 
 use library::{Library, Status};
@@ -51,6 +53,19 @@ async fn vault(window: WebviewWindow, session: u32, request: Request) -> Result<
     require_main(&window)?;
     spawn_blocking(move || {
         let app = window.app_handle();
+        if matches!(
+            request,
+            Request::EnableTouchId { .. } | Request::UnlockTouchId { .. }
+        ) {
+            // 同时只允许一个系统验证框。等待指纹时释放会话锁，允许锁库、退出和剪贴板清理。
+            static PROMPT: Mutex<()> = Mutex::new(());
+            let _guard = PROMPT
+                .try_lock()
+                .map_err(|_| "请先完成当前的触控 ID 验证")?;
+            let pending = with_session(app, |s| s.prepare_touch_id(session, request))?;
+            let verified = pending.authenticate()?;
+            return with_session(app, |s| s.finish_touch_id(verified));
+        }
         // 文件选择可能长时间挂起。在此期间让计时线程继续锁库，返回后再次校验会话。
         let selected = if matches!(request, Request::Backup | Request::Restore { .. }) {
             with_session(app, |s| s.check(session))?;

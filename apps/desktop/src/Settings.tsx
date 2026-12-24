@@ -1,30 +1,64 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  Archive, Clipboard, Download, KeyRound, Moon, ShieldCheck, SlidersHorizontal, Sun, X,
+  Archive, Clipboard, Download, FingerprintPattern, KeyRound, Moon, ShieldCheck, SlidersHorizontal, Sun, X,
 } from "lucide-react";
 import type { Preferences, SettingsProps } from "@xianvault/types";
 import { MasterForm } from "./Access";
+import { useTouchId } from "./touchId";
 
 const sections = [
   { id: "general", label: "常规", icon: SlidersHorizontal },
   { id: "password", label: "主密码", icon: KeyRound },
+  { id: "touchId", label: "触控 ID", icon: FingerprintPattern },
   { id: "backup", label: "备份与恢复", icon: Archive },
 ] as const;
 
 export function Settings({
-  preferences, onPreferences, onChangePassword, onBackup, onRestore, onClose, vaultName,
+  preferences, onPreferences, onChangePassword, onBackup, onRestore, onClose, vaultName, touchId,
 }: SettingsProps) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [section, setSection] = useState<(typeof sections)[number]["id"]>("general");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [exported, setExported] = useState(false);
+  const { enabled, setEnabled } = useTouchId(touchId?.status, busy);
+  const [confirming, setConfirming] = useState(false);
+  const [notice, setNotice] = useState("");
+  const toggle = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     const node = dialog.current!;
     node.showModal();
     return () => node.close();
   }, []);
+
+  useEffect(() => {
+    if (section === "touchId" && enabled === undefined) {
+      setSection("general");
+      setConfirming(false);
+      setError("当前无法使用触控 ID。");
+    }
+  }, [section, enabled]);
+
+  useEffect(() => {
+    if (notice && !busy) toggle.current?.focus();
+  }, [notice, busy]);
+
+  function cancelConfirmation() {
+    setConfirming(false);
+    setError("");
+    toggle.current?.focus();
+  }
+
+  async function changeTouchId(password?: string) {
+    if (!touchId) return;
+    const activate = password !== undefined;
+    const done = activate ? await touchId.enable(password) : await touchId.disable();
+    if (!done) throw new Error(activate ? "未开启触控 ID，请重试。" : "未能关闭触控 ID，请重试。");
+    setEnabled(activate);
+    setConfirming(false);
+    setNotice(activate ? "已开启触控 ID。" : "已关闭触控 ID。下次解锁请使用主密码。");
+  }
 
   async function run(action: () => Promise<void | boolean>) {
     setBusy(true);
@@ -45,13 +79,24 @@ export function Settings({
 
   return (
     <dialog className="dialog settings-dialog" ref={dialog} aria-labelledby="settings-title"
-      onCancel={e => { e.preventDefault(); if (!busy) onClose(); }}>
+      onCancel={e => {
+        e.preventDefault();
+        if (busy) return;
+        if (confirming) cancelConfirmation();
+        else onClose();
+      }}>
       <div className="settings-layout">
         <nav aria-label="设置选项">
           <h2 id="settings-title">设置</h2>
-          {sections.map(({ id, label, icon: Icon }) => (
+          {sections.filter(({ id }) => id !== "touchId" || enabled !== undefined).map(({ id, label, icon: Icon }) => (
             <button key={id} className="btn ghost" aria-current={section === id} disabled={busy}
-              onClick={() => { setSection(id); setError(""); setExported(false); }}>
+              onClick={() => {
+                setSection(id);
+                setError("");
+                setExported(false);
+                setConfirming(false);
+                setNotice("");
+              }}>
               <Icon size={16} />{label}
             </button>
           ))}
@@ -96,9 +141,56 @@ export function Settings({
           {section === "password" && (
             <>
               <h3 id="settings-heading">修改主密码</h3>
-              <p>之前的加密备份仍需使用备份时的主密码。</p>
+              <p>之前的加密备份仍需使用备份时的主密码。{enabled && "修改后，此密码库的触控 ID 将关闭。"}</p>
               <MasterForm mode="change" busy={busy} setBusy={setBusy}
-                submit={(password, current) => onChangePassword(current, password)} />
+                success={enabled ? "主密码已修改。触控 ID 已关闭，如需使用请重新开启。" : undefined}
+                submit={async (password, current) => {
+                  await onChangePassword(current, password);
+                  if (enabled) setEnabled(false);
+                }} />
+            </>
+          )}
+          {section === "touchId" && enabled !== undefined && (
+            <>
+              <h3 id="settings-heading">触控 ID</h3>
+              <p id="touch-id-scope">此设置仅适用于这台 Mac 上的「{vaultName}」。</p>
+              <button type="button" className="touch-id-switch" role="switch" ref={toggle}
+                aria-label="使用触控 ID 解锁" aria-describedby="touch-id-scope" aria-checked={enabled}
+                disabled={busy} onClick={() => {
+                  if (confirming) cancelConfirmation();
+                  else { setNotice(""); setConfirming(true); }
+                }}>
+                <FingerprintPattern size={21} />使用触控 ID 解锁
+                <span className="switch-state">{enabled ? "已开启" : "已关闭"}</span>
+                <span className="switch-track" aria-hidden="true" />
+              </button>
+              {notice && <p className="settings-success" role="status"><ShieldCheck size={15} />{notice}</p>}
+              {!confirming && (
+                <p className="access-hint"><ShieldCheck size={16} />开启后，当前 Mac 用户录入的所有指纹都能解锁此库。唤起快捷搜索时会自动请求验证。请牢记主密码。</p>
+              )}
+              {confirming && (
+                <div className="touch-id-confirm">
+                  {enabled ? (
+                    <>
+                      <h3>关闭触控 ID？</h3>
+                      <p>这会撤销此密码库的本机授权。下次解锁时需要输入主密码。</p>
+                      {error && <p className="error" role="alert">{error}</p>}
+                      <button type="button" className="btn primary" disabled={busy}
+                        onClick={() => void run(() => changeTouchId())}>
+                        {busy ? "正在关闭…" : "关闭触控 ID"}
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <h3>确认主密码</h3>
+                      <p>输入「{vaultName}」的主密码，再按系统提示验证指纹。</p>
+                      <MasterForm mode="touchId" busy={busy} setBusy={setBusy} submit={changeTouchId} />
+                    </>
+                  )}
+                  <button type="button" className="btn ghost" disabled={busy} autoFocus={enabled}
+                    onClick={cancelConfirmation}>取消</button>
+                </div>
+              )}
             </>
           )}
           {section === "backup" && (

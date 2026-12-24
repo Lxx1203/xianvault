@@ -6,6 +6,18 @@ export interface Preferences {
   clipboardSeconds: number;
 }
 
+export interface TouchIdStatus {
+  available: boolean;
+  enabled: boolean;
+}
+
+export interface TouchId {
+  status: () => Promise<TouchIdStatus>;
+  unlock: () => Promise<void>;
+  enable: (password: string) => Promise<boolean>;
+  disable: () => Promise<boolean>;
+}
+
 export interface Summary {
   id: string;
   title: string;
@@ -56,6 +68,7 @@ export interface WorkspaceProps {
 
 export interface AccessProps {
   onCancelQuick?: () => void;
+  touchId?: Pick<TouchId, "status" | "unlock">;
   vaults: string[];
   onSwitch: (vaultName: string) => void;
   vaultName: string | null;
@@ -67,6 +80,7 @@ export interface AccessProps {
 }
 
 export interface SettingsProps {
+  touchId?: Pick<TouchId, "status" | "enable" | "disable">;
   preferences: Preferences;
   onPreferences: (value: Preferences) => Promise<void>;
   onChangePassword: (current: string, newPassword: string) => Promise<void>;

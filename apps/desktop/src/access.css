@@ -54,7 +54,24 @@
 .access-body .master-form { margin-top: 26px; }
 .access-body > .field + .master-form { margin-top: 16px; }
 .access-body .input { min-height: 44px; padding-left: 13px; }
-.access-body .btn.primary { min-height: 44px; font-size: 14px; }
+.access-body .master-actions .btn { min-height: 44px; font-size: 14px; }
+.access-body > .error { color: var(--danger); margin-top: 12px; }
+
+.master-actions { display: flex; gap: 10px; }
+.master-actions .primary { flex: 1; }
+
+.touch-id-unlock {
+  min-width: 116px;
+  color: var(--accent);
+  background: var(--bg);
+  border-color: color-mix(in srgb, var(--accent) 30%, var(--line));
+}
+
+.touch-id-unlock:enabled:hover {
+  color: var(--accent-hover);
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
 
 .access-secondary {
   margin-top: 14px;
@@ -193,3 +210,44 @@
   border-radius: 8px;
   background: var(--surface);
 }
+
+.touch-id-switch {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 10px;
+  padding: 15px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  font-weight: 550;
+}
+
+.touch-id-switch:enabled:hover { background: var(--surface); }
+.touch-id-switch svg { color: var(--accent); }
+.switch-state { margin-left: auto; font-size: 13px; color: var(--muted); }
+
+.switch-track {
+  width: 36px;
+  height: 22px;
+  border-radius: 12px;
+  padding: 3px;
+  background: var(--muted);
+}
+
+.switch-track::after {
+  content: "";
+  display: block;
+  width: 16px;
+  height: 16px;
+  background: var(--bg);
+  border-radius: 50%;
+}
+
+.touch-id-switch[aria-checked="true"] .switch-state { color: var(--accent); }
+.touch-id-switch[aria-checked="true"] .switch-track { background: var(--accent); }
+.touch-id-switch[aria-checked="true"] .switch-track::after { transform: translateX(14px); }
+
+.touch-id-confirm { margin-top: 22px; }
+.touch-id-confirm > .error { margin-bottom: 12px; }
+.touch-id-confirm > .btn { width: 100%; }
+.touch-id-confirm > .btn.ghost { margin-top: 6px; color: var(--muted); }

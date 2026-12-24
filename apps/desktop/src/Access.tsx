@@ -1,10 +1,11 @@
-import { useEffect, useId, useState, type FormEvent } from "react";
+import { useEffect, useId, useLayoutEffect, useState, type FormEvent } from "react";
 import {
-  ArrowLeft, ArrowRight, Eye, EyeOff, FolderOpen, Import, Info, Moon, Sun,
+  ArrowLeft, ArrowRight, Eye, EyeOff, FingerprintPattern, FolderOpen, Import, Info, Moon, Sun,
 } from "lucide-react";
 import type { AccessProps } from "@xianvault/types";
 import { Logo } from "@xianvault/ui";
 import { usePasswordVisibility } from "./usePasswordVisibility";
+import { useTouchId } from "./touchId";
 import "./access.css";
 
 function VaultArt() {
@@ -108,18 +109,23 @@ const submitLabels = {
   unlock: "解锁密码库",
   restore: "选择备份文件并恢复",
   change: "修改主密码",
+  touchId: "开启触控 ID",
 };
 
-export function MasterForm({ mode, busy, setBusy, submit }: {
+export function MasterForm({ mode, busy, setBusy, submit, touchId, quick, success }: {
   mode: keyof typeof submitLabels;
   busy: boolean;
   setBusy: (pending: boolean) => void;
   submit: (password: string, current: string) => Promise<void | boolean>;
+  touchId?: { pending: boolean; unlock: () => void };
+  quick?: boolean;
+  success?: string;
 }) {
   const setting = mode === "create" || mode === "change";
   const [error, setError] = useState("");
-  const [changed, setChanged] = useState(false);
+  const [changed, setChanged] = useState("");
   const [attempt, setAttempt] = useState(0);
+  useLayoutEffect(() => { setError(""); }, [quick]);
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -128,6 +134,7 @@ export function MasterForm({ mode, busy, setBusy, submit }: {
     const data = new FormData(form);
     const password = String(data.get("password") ?? "");
     const current = String(data.get("current") ?? "");
+    if (mode === "touchId") form.reset();
     if (mode === "change" && !current) return setError("请输入当前主密码。");
     if (!password) return setError("请输入主密码。");
     if (setting && Array.from(password).length < 10) return setError("主密码至少需要 10 个字符。");
@@ -135,13 +142,13 @@ export function MasterForm({ mode, busy, setBusy, submit }: {
     if (setting && password !== data.get("confirm")) return setError("两次输入的主密码不一致。");
 
     // 打开系统文件选择器或等待密钥派生前，先清空表单。
-    form.reset();
+    if (mode !== "touchId") form.reset();
     setBusy(true);
     setError("");
-    setChanged(false);
+    setChanged("");
     try {
       await submit(password, current);
-      if (mode === "change") setChanged(true);
+      if (mode === "change") setChanged(success ?? "主密码已修改。");
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "操作失败，请重试。");
     } finally {
@@ -152,13 +159,15 @@ export function MasterForm({ mode, busy, setBusy, submit }: {
 
   return (
     <form className="master-form" onSubmit={handleSubmit} noValidate autoComplete="off"
-      onInput={() => { setError(""); setChanged(false); }}>
-      <fieldset key={attempt} disabled={busy}>
+      onInput={() => { setError(""); setChanged(""); }}>
+      {/* 切入快捷搜索时只清空输入框，保留已经提交的解锁请求及其失败反馈。 */}
+      <fieldset key={`${attempt}:${quick}`} disabled={busy}>
         {mode === "change" && (
           <PasswordField name="current" label="当前主密码" placeholder="输入当前主密码" autoFocus />
         )}
         <PasswordField name="password" autoFocus={mode !== "change"}
-          label={mode === "change" ? "新主密码" : mode === "restore" ? "备份时的主密码" : "主密码"}
+          label={mode === "change" ? "新主密码" : mode === "restore" ? "备份时的主密码" :
+            mode === "touchId" ? "当前主密码" : "主密码"}
           placeholder={setting ? "至少 10 个字符" : "输入主密码"}
         />
         {setting && (
@@ -169,30 +178,70 @@ export function MasterForm({ mode, busy, setBusy, submit }: {
           <p className="access-hint"><Info size={15} />主密码无法找回。仅凭加密备份无法恢复密码库。</p>
         )}
         {error && <p role="alert" className="error">{error}</p>}
-        {changed && <p role="status" className="settings-success">主密码已修改。</p>}
-        <button type="submit" className="btn primary">
-          {mode === "restore" && <FolderOpen size={16} />}
-          {busy ? "处理中…" : submitLabels[mode]}
-          {(mode === "unlock" || mode === "create") && <ArrowRight size={16} />}
-        </button>
+        {changed && <p role="status" className="settings-success">{changed}</p>}
+        <div className="master-actions">
+          <button type="submit" className="btn primary">
+            {mode === "restore" && <FolderOpen size={16} />}
+            {busy && !touchId?.pending ? "处理中…" : submitLabels[mode]}
+            {(mode === "unlock" || mode === "create") && <ArrowRight size={16} />}
+          </button>
+          {touchId && (
+            <button type="button" className="btn touch-id-unlock" onClick={touchId.unlock}
+              aria-label="使用触控 ID 解锁" aria-busy={touchId.pending}>
+              <FingerprintPattern size={19} />{touchId.pending ? "验证中…" : "触控 ID"}
+            </button>
+          )}
+        </div>
       </fieldset>
     </form>
   );
 }
 
-export function Access({ vaultName, vaults, theme, onTheme, onSwitch, onCreate, onUnlock, onRestore, onCancelQuick }: AccessProps) {
+export function Access({
+  vaultName, vaults, theme, onTheme, onSwitch, onCreate, onUnlock, onRestore, onCancelQuick, touchId,
+}: AccessProps) {
   const [restore, setRestore] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const mode = restore ? "restore" : vaultName ? "unlock" : "create";
+  const [formBusy, setFormBusy] = useState(false);
+  const [verifying, setVerifying] = useState(false);
+  const [touchError, setTouchError] = useState("");
+  const busy = formBusy || verifying;
+  const quick = !!onCancelQuick;
+  const mode = restore && !quick ? "restore" : vaultName ? "unlock" : "create";
   const themeLabel = theme === "dark" ? "切换到浅色主题" : "切换到深色主题";
+  const { enabled, skipAuto } = useTouchId(mode === "unlock" ? touchId?.status : undefined,
+    busy, quick ? unlockTouchId : undefined);
+
+  async function unlockTouchId() {
+    if (!touchId || busy) return;
+    skipAuto();
+    setVerifying(true);
+    setTouchError("");
+    try {
+      await touchId.unlock();
+    } catch (cause) {
+      setTouchError(cause instanceof Error ? cause.message : "触控 ID 验证失败，请重试或输入主密码。");
+    } finally {
+      setVerifying(false);
+    }
+  }
+
+  useLayoutEffect(() => {
+    if (quick) setRestore(false);
+    setTouchError("");
+  }, [quick, mode, vaultName]);
+
   useEffect(() => {
     if (!onCancelQuick || busy) return;
     function cancel(event: KeyboardEvent) {
-      if (event.key === "Escape" && !event.isComposing) onCancelQuick?.();
+      if (event.key === "Escape" && !event.isComposing && !event.defaultPrevented) {
+        event.preventDefault();
+        skipAuto();
+        onCancelQuick?.();
+      }
     }
     window.addEventListener("keydown", cancel);
     return () => window.removeEventListener("keydown", cancel);
-  }, [onCancelQuick, busy]);
+  }, [onCancelQuick, busy, skipAuto]);
   return (
     <div className="access">
       <header>
@@ -202,24 +251,30 @@ export function Access({ vaultName, vaults, theme, onTheme, onSwitch, onCreate, 
           {theme === "dark" ? <Sun size={18} /> : <Moon size={18} />}
         </button>
       </header>
-      <section className="access-body">
+      <section className="access-body" onInput={() => { skipAuto(); setTouchError(""); }}>
         <VaultArt />
         <h1>{onCancelQuick ? "解锁后打开快捷搜索" : restore ? "从备份恢复" : vaultName ? "密码库已锁定" : "创建本地密码库"}</h1>
         {mode === "create" && <p>设置主密码，保护保存在这台设备上的登录信息。</p>}
-        {restore && <p>验证备份后打开新库。{vaultName && "原库会保留，锁定后可切换。"}</p>}
+        {mode === "restore" && <p>验证备份后打开新库。{vaultName && "原库会保留，锁定后可切换。"}</p>}
         {mode === "unlock" && (vaults.length > 1 ? (
           <label className="field">
             密码库
             <select className="input" value={vaultName ?? ""} disabled={busy}
-              onChange={e => onSwitch(e.target.value)}>
-              {vaults.map(name => <option key={name}>{name}</option>)}
+              onChange={e => {
+                skipAuto();
+                if (!busy && vaults.includes(e.target.value)) onSwitch(e.target.value);
+              }}>
+              {vaults.map(name => <option key={name} value={name}>{name}</option>)}
             </select>
           </label>
-        ) : <p>输入主密码以继续访问本地密码库。</p>)}
-        <MasterForm key={mode + vaultName} mode={mode} busy={busy} setBusy={setBusy}
-          submit={restore ? onRestore : vaultName ? onUnlock : onCreate} />
+        ) : <p>{enabled ? "使用触控 ID 或输入主密码解锁。" : "输入主密码以继续访问本地密码库。"}</p>)}
+        <MasterForm key={`${mode}:${vaultName}:${verifying}`} mode={mode} busy={busy} quick={quick}
+          setBusy={pending => { skipAuto(); setTouchError(""); setFormBusy(pending); }}
+          touchId={mode === "unlock" && (enabled || verifying) ? { pending: verifying, unlock: unlockTouchId } : undefined}
+          submit={mode === "restore" ? onRestore : vaultName ? onUnlock : onCreate} />
+        {touchError && <p className="error" role="alert">{touchError}</p>}
         <button type="button" className="btn ghost access-secondary" disabled={busy}
-          onClick={onCancelQuick ?? (() => setRestore(!restore))}>
+          onClick={() => { skipAuto(); if (onCancelQuick) onCancelQuick(); else setRestore(!restore); }}>
           {restore || onCancelQuick ? <ArrowLeft size={16} /> : <Import size={16} />}
           {onCancelQuick ? "取消快捷搜索 (Esc)" : restore ? vaultName ? "返回解锁" : "返回创建密码库" : "从加密备份恢复"}
         </button>

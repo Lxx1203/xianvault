@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
-  Detail, EntryInput, GeneratorOptions, Preferences, Summary,
+  Detail, EntryInput, GeneratorOptions, Preferences, Summary, TouchIdStatus,
 } from "@xianvault/types";
 
 export interface Status {
@@ -18,6 +18,10 @@ export interface Opened {
 interface Commands {
   create: [{ password: string }, Opened];
   unlock: [{ name: string; password: string }, Opened];
+  touchIdStatus: [{ name: string }, TouchIdStatus];
+  unlockTouchId: [{ name: string }, Opened];
+  enableTouchId: [{ password: string }, boolean];
+  disableTouchId: [object, boolean];
   restore: [{ password: string }, Opened | false];
   configure: [{ preferences: Preferences }, boolean];
   activity: [object, boolean];

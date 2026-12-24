@@ -10,6 +10,8 @@ use std::{
 use vault_core::{Detail, EntryInput, Summary, Vault, generator};
 use zeroize::Zeroizing;
 
+mod biometric;
+
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Field {
@@ -26,6 +28,16 @@ pub enum Request {
     Unlock {
         name: String,
         password: Zeroizing<String>,
+    },
+    TouchIdStatus {
+        name: String,
+    },
+    EnableTouchId {
+        password: Zeroizing<String>,
+    },
+    DisableTouchId,
+    UnlockTouchId {
+        name: String,
     },
     Restore {
         password: Zeroizing<String>,
@@ -69,6 +81,10 @@ pub enum Response {
     Opened {
         status: Status,
         entries: Vec<Summary>,
+    },
+    TouchId {
+        available: bool,
+        enabled: bool,
     },
     List(Vec<Summary>),
     Detail(Detail),
@@ -202,6 +218,13 @@ impl Session {
                 let vault = Vault::unlock(&path, &password).map_err(message)?;
                 return self.opened(name, vault);
             }
+            TouchIdStatus { name } => {
+                let path = self.library.existing_path(&name)?;
+                return Ok(Response::TouchId {
+                    available: biometric::available(),
+                    enabled: Vault::device_handle(&path).map_err(message)?.is_some(),
+                });
+            }
             Restore { password } => {
                 let Some(file) = selected else {
                     return Ok(Response::Done(false));
@@ -216,6 +239,7 @@ impl Session {
         let vault = self.active.as_mut().ok_or(EXPIRED)?;
         match action {
             Activity => self.last_activity = self::Activity::now(),
+            DisableTouchId => vault.disable_device().map_err(message)?,
             ChangePassword { current, password } => {
                 vault
                     .change_password(&current, &password)
