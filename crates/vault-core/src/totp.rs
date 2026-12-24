@@ -74,10 +74,15 @@ impl TotpConfig {
             let mut secret = None;
             for (name, value) in form_urlencoded::parse(query.as_bytes()) {
                 let value = Zeroizing::new(value.into_owned());
-                if !seen.insert(name.clone()) || value.is_empty() {
-                    return Err(BAD_URI);
-                }
-                match name.as_ref() {
+                // counter 属于 HOTP，不能将混用两种模式的链接当成普通 TOTP。
+                let name = name.to_ascii_lowercase();
+                match name.as_str() {
+                    "counter" => return Err(BAD_URI),
+                    "secret" | "algorithm" | "digits" | "period"
+                        if value.is_empty() || !seen.insert(name.clone()) =>
+                    {
+                        return Err(BAD_URI);
+                    }
                     "secret" => secret = Some(value),
                     "algorithm" => algorithm = value.parse().map_err(|_| BAD_ALGORITHM)?,
                     "digits" | "period" if !value.bytes().all(|b| b.is_ascii_digit()) => {
@@ -85,8 +90,7 @@ impl TotpConfig {
                     }
                     "digits" => digits = value.parse().map_err(|_| BAD_DIGITS)?,
                     "period" => period = value.parse().map_err(|_| BAD_PERIOD)?,
-                    "issuer" => {}
-                    _ => return Err(Error::InvalidEntry("动态验证码链接包含不支持的参数")),
+                    _ => continue,
                 }
             }
             secret.ok_or(BAD_URI)?
@@ -194,6 +198,34 @@ mod tests {
         assert_eq!(code.period, 45);
         assert_eq!(code.code, config.generate(89).unwrap().code);
         assert_eq!(serde_json::to_value(&code).unwrap()["expiresAt"], 90);
+    }
+
+    #[test]
+    fn ignores_metadata_but_keeps_calculation_parameters_unambiguous() {
+        let uri = "otpauth://totp/test?secret=JBSWY3DPEHPK3PXP&algorithm=sha256&digits=8&period=45";
+        let extra = format!("{uri}&image=https%3A%2F%2Fexample.test%2Ficon&image=&foo&issuer=Site");
+        let config = TotpConfig::parse(&extra).unwrap();
+        assert_eq!(
+            serde_json::to_vec(&config).unwrap(),
+            serde_json::to_vec(&TotpConfig::parse(uri).unwrap()).unwrap()
+        );
+        for duplicate in [
+            "secret=JBSWY3DPEHPK3PXP",
+            "algorithm=sha256",
+            "digits=8",
+            "per%69od=45",
+            "DIGITS=6",
+        ] {
+            assert!(TotpConfig::parse(&format!("{extra}&{duplicate}")).is_err());
+        }
+        for invalid in [
+            "secret=",
+            "secret=bad",
+            "secret=JBSWY3DPEHPK3PXP&digits=",
+            "secret=JBSWY3DPEHPK3PXP&period=",
+        ] {
+            assert!(TotpConfig::parse(&format!("otpauth://totp/test?image=x&{invalid}")).is_err());
+        }
     }
 
     #[test]
