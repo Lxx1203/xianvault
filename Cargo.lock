@@ -4596,6 +4596,7 @@ dependencies = [
  "time",
  "vault-core",
  "windows-sys 0.61.2",
+ "xianvault-storage",
  "zeroize",
 ]
 

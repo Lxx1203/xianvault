@@ -1,7 +1,7 @@
 //! SQLite 只接收受保护的库头、随机记录标识、密文和可选的设备授权。业务字段的认证由 vault-core 负责。
 
 use rusqlite::{
-    Connection, OpenFlags, OptionalExtension, Params, Transaction, TransactionBehavior,
+    Connection, OpenFlags, OptionalExtension, Params, Statement, Transaction, TransactionBehavior,
     config::DbConfig, limits::Limit, params, types::ValueRef,
 };
 use std::io::ErrorKind;
@@ -101,6 +101,23 @@ fn check_size(len: usize, max: usize) -> Result<()> {
 fn check_record(id: &str, blob: &[u8]) -> Result<()> {
     check_size(id.len(), 64)?;
     check_size(blob.len(), MAX_BLOB_BYTES)
+}
+
+// 仅将归因于单行的损坏视为不可读。磁盘读写和锁冲突等错误继续中止整个读取。
+fn read_record(query: &mut Statement<'_>, rowid: i64) -> Result<Option<(String, Vec<u8>)>> {
+    let record = query.query_row([rowid], |row| {
+        Ok(match (row.get_ref(0)?, row.get_ref(1)?) {
+            (ValueRef::Text(id), ValueRef::Blob(blob)) => str::from_utf8(id)
+                .ok()
+                .filter(|id| check_record(id, blob).is_ok())
+                .map(|id| (id.to_owned(), blob.to_vec())),
+            _ => None,
+        })
+    });
+    match record.map_err(Error::from) {
+        Err(Error::InvalidData | Error::TooLarge) => Ok(None),
+        other => other,
+    }
 }
 
 fn data_version(db: &Connection) -> Result<i64> {
@@ -291,34 +308,48 @@ impl Store {
 
     /// 在同一读事务中取得库头和记录，防止备份跨越一次主密码修改。
     pub fn snapshot(&self) -> Result<Snapshot> {
-        self.snapshot_with_seal().map(|(snapshot, _)| snapshot)
+        match self.snapshot_with_seal()? {
+            (snapshot, _, 0) => Ok(snapshot),
+            _ => Err(Error::InvalidData),
+        }
     }
 
-    pub fn snapshot_with_seal(&self) -> Result<(Snapshot, Option<Vec<u8>>)> {
+    /// 跳过单条损坏的记录并返回其数量，使其余记录仍可读取。导出必须使用严格的 snapshot。
+    pub fn snapshot_with_seal(&self) -> Result<(Snapshot, Option<Vec<u8>>, usize)> {
         let tx = self.read_transaction()?;
         let header: Vec<u8> = tx.query_row("SELECT header FROM vault WHERE id = 1", [], |row| {
             row.get(0)
         })?;
         check_size(header.len(), MAX_HEADER_BYTES)?;
         let mut records = Vec::new();
+        let mut unreadable = 0;
         {
-            let mut query = tx.prepare("SELECT id, ciphertext FROM records")?;
-            let mut rows = query.query([])?;
+            // 先只列出行号再逐行读取，一行的内容损坏不会中断后面的行。
+            let rowids = tx
+                .prepare("SELECT rowid FROM records NOT INDEXED LIMIT ?1")?
+                .query_map([MAX_RECORDS as i64 + 1], |row| row.get(0))?
+                .collect::<rusqlite::Result<Vec<i64>>>()?;
+            if rowids.len() > MAX_RECORDS {
+                return Err(Error::TooLarge);
+            }
+            let mut query = tx.prepare("SELECT id, ciphertext FROM records WHERE rowid = ?1")?;
             let mut bytes = 0;
-            while let Some(row) = rows.next()? {
-                let id: String = row.get(0)?;
-                let blob: Vec<u8> = row.get(1)?;
-                check_record(&id, &blob)?;
+            for rowid in rowids {
+                let Some((id, blob)) = read_record(&mut query, rowid)? else {
+                    unreadable += 1;
+                    continue;
+                };
                 bytes += blob.len();
-                if records.len() == MAX_RECORDS || bytes > MAX_TOTAL_BYTES {
+                if bytes > MAX_TOTAL_BYTES {
                     return Err(Error::TooLarge);
                 }
                 records.push((id, blob));
             }
         }
         let seal = read_seal(&tx)?;
-        tx.commit()?;
-        Ok((Snapshot { header, records }, seal))
+        // 只读事务无需提交。读到损坏页后 SQLite 会拒绝 COMMIT，回滚则能正常结束。
+        tx.rollback()?;
+        Ok((Snapshot { header, records }, seal, unreadable))
     }
 
     fn write_transaction(&mut self) -> Result<Transaction<'_>> {

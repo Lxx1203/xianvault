@@ -339,3 +339,70 @@ fn touch_id_status_only_exposes_flags_for_a_local_vault() {
     );
     assert!(send(&mut s, locked.session, status(ORIGINAL), None).is_ok());
 }
+
+#[test]
+fn damaged_entries_open_read_only_and_healthy_vaults_get_backup_reminders() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Session::new(Library::new(dir.path().to_owned()).unwrap());
+    let epoch = create(&mut s);
+    let open = |s: &mut Session| {
+        let epoch = s.reset().unwrap().session;
+        let request = json!({"action":"unlock","name":ORIGINAL,"password":MASTER});
+        send(s, epoch, request, None).unwrap()
+    };
+    let save = |title| {
+        json!({"action":"save","input":{
+            "title":title,"url":"","username":"","password":"test-only","notes":"",
+            "category":"","tags":[],"favorite":false
+        }})
+    };
+    let snooze = json!({"action":"snoozeBackup"});
+    send(&mut s, epoch, save("完好"), None).unwrap();
+    let broken = send(&mut s, epoch, save("损坏"), None).unwrap();
+
+    let opened = open(&mut s);
+    assert_eq!(opened["backupDue"], true);
+    assert_eq!(opened["damagedCount"], 0);
+    let epoch = s.epoch;
+    assert_eq!(send(&mut s, epoch, snooze.clone(), None).unwrap(), true);
+    assert_eq!(open(&mut s)["backupDue"], false);
+    s.library.forget_backup_time(ORIGINAL);
+    assert_eq!(open(&mut s)["backupDue"], true);
+    let file = dir.path().join("example.xvbackup");
+    let epoch = s.epoch;
+    send(&mut s, epoch, json!({"action":"backup"}), Some(&file)).unwrap();
+    assert_eq!(open(&mut s)["backupDue"], false);
+    let epoch = s.epoch;
+    let restore = json!({"action":"restore","password":MASTER});
+    let restored = send(&mut s, epoch, restore, Some(&file)).unwrap();
+    assert!(restored["lastBackup"].is_null());
+    assert_eq!(restored["backupDue"], false);
+    s.library.forget_backup_time(ORIGINAL);
+    let locked = s.reset().unwrap().session;
+    assert_eq!(send(&mut s, locked, snooze, None).unwrap_err(), EXPIRED);
+
+    // 用另一条目的有效密文覆盖，使这一条无法通过认证。
+    let path = dir.path().join(ORIGINAL);
+    let id = broken["id"].as_str().unwrap();
+    let mut store = xianvault_storage::Store::open(&path).unwrap();
+    store.update(id, &[0; 64], &[1]).unwrap();
+    drop(store);
+    let opened = open(&mut s);
+    assert_eq!(opened["integrityWarning"], "damaged");
+    assert_eq!(opened["damagedCount"], 1);
+    assert_eq!(opened["backupDue"], false);
+    assert_eq!(opened["entries"].as_array().unwrap().len(), 1);
+    assert_eq!(opened["entries"][0]["title"], "完好");
+    assert!(s.needs_record_review());
+    let epoch = s.epoch;
+    for request in [
+        save("新条目"),
+        json!({"action":"confirmRecords"}),
+        json!({"action":"backup"}),
+    ] {
+        let target = dir.path().join("partial.xvbackup");
+        let error = send(&mut s, epoch, request, Some(&target)).unwrap_err();
+        assert!(error.contains("从备份恢复"));
+        assert!(!target.exists());
+    }
+}

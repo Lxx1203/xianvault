@@ -18,7 +18,10 @@ interface EntryList {
 export interface Opened extends EntryList {
   status: Status;
   lastBackup: number | null;
-  integrityWarning: "missing" | "mismatch" | null;
+  integrityWarning: "missing" | "mismatch" | "damaged" | null;
+  /** 解锁时跳过的无法读取的记录数。 */
+  damagedCount: number;
+  backupDue: boolean;
 }
 
 interface Commands {
@@ -34,6 +37,7 @@ interface Commands {
   confirmRecords: [object, boolean];
   changePassword: [{ current: string; password: string }, boolean];
   backup: [object, BackupSaved | false];
+  snoozeBackup: [object, boolean];
   verifyBackup: [{ password: string }, BackupInfo | false];
   search: [{ query: string }, Summary[]];
   save: [{ input: EntryInput }, { id: string; entries: Summary[] }];

@@ -1,10 +1,10 @@
-.with-integrity-notice {
+.with-notice {
   height: 100dvh;
   display: grid;
   grid-template-rows: auto minmax(0, 1fr);
 }
-.with-integrity-notice > .ws { height: 100%; }
-.integrity-notice {
+.with-notice > .ws { height: 100%; }
+.integrity-notice, .backup-reminder {
   display: flex;
   align-items: center;
   gap: 12px;
@@ -13,9 +13,12 @@
   background: var(--surface);
   font-size: 13px;
 }
-.integrity-notice > div { flex: 1; }
+.backup-reminder { border-color: var(--line); }
+.backup-reminder > svg { color: var(--accent); }
+.integrity-notice > div, .backup-reminder > div { flex: 1; }
 .integrity-notice strong { color: var(--danger); }
-.integrity-notice p { margin-top: 4px; }
+.integrity-notice p, .backup-reminder p { margin-top: 4px; }
+.backup-reminder p:not(.error) { color: var(--hint); }
 .startup {
   display: grid;
   place-items: center;

@@ -47,6 +47,9 @@ struct Config {
     // 恢复出的副本有独立的文件名，即使库标识相同，也分别记录本机导出时间。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     last_backups: BTreeMap<String, u64>,
+    // 用户推迟备份提醒的时间，与导出时间一样按本机文件名区分。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    backup_snoozes: BTreeMap<String, u64>,
 }
 
 pub struct Library {
@@ -66,6 +69,9 @@ pub struct Status {
     pub preferences: Preferences,
 }
 
+const DAY: u64 = 24 * 60 * 60;
+const BACKUP_INTERVAL: u64 = 30 * DAY;
+const BACKUP_SNOOZE: u64 = 7 * DAY;
 const CONFIG: &str = "settings.json";
 const IO_ERROR: &str = "无法访问密码库目录，请检查磁盘空间和读写权限";
 pub const ORIGINAL: &str = "个人密码库.sqlite3";
@@ -213,9 +219,36 @@ impl Library {
             .copied()
     }
 
+    pub fn backup_due(&self, now: u64) -> bool {
+        let Some(name) = self.config.active.as_ref() else {
+            return false;
+        };
+        // 用时间差的绝对值，避免系统时钟曾经超前时长期不再提醒。
+        let within = |times: &BTreeMap<String, u64>, limit| {
+            times.get(name).is_some_and(|at| now.abs_diff(*at) < limit)
+        };
+        !within(&self.config.last_backups, BACKUP_INTERVAL)
+            && !within(&self.config.backup_snoozes, BACKUP_SNOOZE)
+    }
+
+    pub fn snooze_backup(&mut self, now: u64) -> bool {
+        let Some(name) = self.config.active.clone() else {
+            return false;
+        };
+        self.config.backup_snoozes.insert(name, now);
+        self.write(&self.config).is_ok()
+    }
+
     // 在新库创建成功后、选中它之前清理同名旧库的记录。
     pub fn forget_backup_time(&mut self, name: &str) {
         self.config.last_backups.remove(name);
+        self.config.backup_snoozes.remove(name);
+    }
+
+    // 刚用于恢复的文件就是一份有效备份，不立即提醒重新导出。设置随后由 select 写入。
+    pub fn mark_restored(&mut self, name: &str, now: u64) {
+        self.forget_backup_time(name);
+        self.config.backup_snoozes.insert(name.to_owned(), now);
     }
 
     pub fn record_backup(&mut self, saved_at: u64) -> bool {
@@ -280,6 +313,30 @@ mod tests {
         for (copy, data) in copies {
             assert_eq!(fs::read(copy).unwrap(), data);
         }
+    }
+
+    #[test]
+    fn backup_reminders_follow_each_vault_and_survive_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = || Library::new(dir.path().to_owned()).unwrap();
+        let now = 1_700_000_000;
+        let mut library = open();
+        assert!(!library.backup_due(now));
+        library.select("a.sqlite3".into());
+        assert!(library.backup_due(now));
+        assert!(library.snooze_backup(now));
+        drop(library);
+        let mut library = open();
+        assert!(!library.backup_due(now + BACKUP_SNOOZE - 1));
+        assert!(library.backup_due(now + BACKUP_SNOOZE));
+        library.select("b.sqlite3".into());
+        assert!(library.backup_due(now));
+        assert!(library.record_backup(now));
+        assert!(!library.backup_due(now + BACKUP_INTERVAL - 1));
+        assert!(library.backup_due(now + BACKUP_INTERVAL));
+        assert!(library.backup_due(now - BACKUP_INTERVAL));
+        library.forget_backup_time("b.sqlite3");
+        assert!(library.backup_due(now));
     }
 
     #[test]

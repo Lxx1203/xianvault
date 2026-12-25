@@ -58,6 +58,7 @@ pub enum Request {
         password: Zeroizing<String>,
     },
     Backup,
+    SnoozeBackup,
     Search {
         query: Zeroizing<String>,
     },
@@ -101,6 +102,8 @@ pub enum Response {
         trash_count: usize,
         last_backup: Option<u64>,
         integrity_warning: Option<IntegrityWarning>,
+        damaged_count: usize,
+        backup_due: bool,
     },
     TrashChanged {
         entries: Vec<Summary>,
@@ -243,12 +246,20 @@ impl Session {
         self.lock();
         self.library.select(name);
         let status = self.library.status(self.epoch)?;
+        let entries = vault.search("");
+        let trash_count = vault.trash_count();
+        // 空库无需备份。完整性存疑时不能导出，应先处理警告。
+        let backup_due = vault.integrity_warning().is_none()
+            && entries.len() + trash_count > 0
+            && unix_seconds().is_ok_and(|now| self.library.backup_due(now));
         let response = Response::Opened {
             status,
-            entries: vault.search(""),
-            trash_count: vault.trash_count(),
+            entries,
+            trash_count,
             last_backup: self.library.last_backup(),
             integrity_warning: vault.integrity_warning(),
+            damaged_count: vault.damaged_count(),
+            backup_due,
         };
         self.active = Some(vault);
         self.last_activity = Activity::now();
@@ -292,7 +303,8 @@ impl Session {
                 };
                 let (name, path) = self.library.restore_target()?;
                 let vault = Vault::restore(file, &path, &password).map_err(message)?;
-                self.library.forget_backup_time(&name);
+                self.library
+                    .mark_restored(&name, unix_seconds().unwrap_or_default());
                 return self.opened(name, vault);
             }
             VerifyBackup { password } => {
@@ -327,6 +339,9 @@ impl Session {
                     saved_at,
                     recorded: self.library.record_backup(saved_at),
                 });
+            }
+            SnoozeBackup => {
+                return Ok(Response::Done(self.library.snooze_backup(unix_seconds()?)));
             }
             Search { query } => {
                 if query.len() > 16 * 1024 {

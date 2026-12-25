@@ -639,25 +639,68 @@ fn confirm_repairs_integrity_view() {
 }
 
 #[test]
-fn copying_a_valid_ciphertext_to_another_record_blocks_unlock() {
+fn damaged_records_leave_the_rest_readable_and_the_vault_read_only() {
     let directory = tempdir().unwrap();
     let path = directory.path().join("vault.sqlite");
+    let backup = directory.path().join("good.xvbackup");
     let mut vault = Vault::create(&path, MASTER).unwrap();
-    vault.save(login(ALICE)).unwrap();
-    vault.save(login(BOB)).unwrap();
+    let alice = vault.save(login(ALICE)).unwrap();
+    let bob = vault.save(login(BOB)).unwrap();
+    let trashed = vault.save(login("trash-demo")).unwrap();
+    vault.delete(&trashed).unwrap();
     enroll(&mut vault, MASTER);
+    vault.backup(&backup).unwrap();
     drop(vault);
 
     let records = Store::open(&path).unwrap().snapshot().unwrap().records;
-    rusqlite::Connection::open(&path)
-        .unwrap()
-        .execute(
+    let ciphertext = |id: &str| records.iter().find(|r| r.0 == id).unwrap().1.clone();
+    let mut flipped = ciphertext(&bob);
+    flipped[0] ^= 1;
+    let db = rusqlite::Connection::open(&path).unwrap();
+    // 密文改动、调换其他条目的有效密文、空密文，均只影响这一条。
+    for broken in [flipped, ciphertext(&alice), Vec::new()] {
+        db.execute(
             "UPDATE records SET ciphertext = ?1 WHERE id = ?2",
-            (&records[0].1, &records[1].0),
+            (&broken, &bob),
         )
         .unwrap();
-    assert!(Vault::unlock(&path, MASTER).is_err());
-    assert!(Vault::unlock_with_device(&path, HANDLE, &DEVICE_KEY).is_err());
+        let before = fs::read(&path).unwrap();
+        assert!(Vault::unlock(&path, NEW_MASTER).is_err());
+        for mut vault in [
+            Vault::unlock(&path, MASTER).unwrap(),
+            Vault::unlock_with_device(&path, HANDLE, &DEVICE_KEY).unwrap(),
+        ] {
+            assert_eq!(vault.integrity_warning(), Some(IntegrityWarning::Damaged));
+            assert_eq!(vault.damaged_count(), 1);
+            assert_eq!(vault.search("").len(), 1);
+            assert_eq!(vault.trash_count(), 1);
+            let expected = login(ALICE);
+            let password = expected.password.as_deref().unwrap();
+            assert!(vault.password(&alice).unwrap().as_str() == password);
+            assert!(vault.detail(&bob).is_err());
+            assert!(vault.confirm_records().is_err());
+            assert!(vault.save(login(BOB)).is_err());
+            assert!(vault.delete(&alice).is_err());
+            assert!(vault.restore_entry(&trashed).is_err());
+            assert!(vault.purge(&trashed).is_err());
+            let partial = directory.path().join("partial.xvbackup");
+            assert!(vault.backup(&partial).is_err());
+            assert!(!partial.exists());
+            assert_eq!(vault.integrity_warning(), Some(IntegrityWarning::Damaged));
+        }
+        assert!(fs::read(&path).unwrap() == before);
+    }
+
+    // 全部条目损坏时仍能进入密码库，从设置恢复备份。
+    db.execute("UPDATE records SET ciphertext = X'00'", [])
+        .unwrap();
+    let vault = Vault::unlock(&path, MASTER).unwrap();
+    assert_eq!(vault.damaged_count(), 3);
+    assert!(vault.search("").is_empty());
+    let restored = Vault::restore(&backup, &directory.path().join("new.sqlite"), MASTER).unwrap();
+    assert_eq!(restored.integrity_warning(), None);
+    assert_eq!(restored.damaged_count(), 0);
+    check_accounts(&restored);
 }
 
 #[test]

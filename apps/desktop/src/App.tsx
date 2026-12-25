@@ -6,6 +6,7 @@ import type { Preferences, Summary, Theme } from "@xianvault/types";
 import { Logo } from "@xianvault/ui";
 import { useActivity } from "./useActivity";
 import { Access } from "./Access";
+import { BackupReminder } from "./BackupReminder";
 import { IntegrityNotice } from "./IntegrityNotice";
 import { Settings } from "./Settings";
 import { Workspace } from "./Workspace";
@@ -167,6 +168,7 @@ function VaultScreen({ screen, call, onLock, onOpen, onUnlock, quickUnlock, onQu
 }) {
   const [entries, setEntries] = useState(screen.entries);
   const [warning, setWarning] = useState(screen.entries ? screen.integrityWarning : null);
+  const [backupDue, setBackupDue] = useState(screen.entries ? screen.backupDue : false);
   const [trashCount, setTrashCount] = useState(screen.entries ? screen.trashCount : 0);
   const [lastBackup, setLastBackup] = useState(screen.entries ? screen.lastBackup : null);
   const [savedPreferences, setSavedPreferences] = useState(screen.status.preferences);
@@ -211,10 +213,25 @@ function VaultScreen({ screen, call, onLock, onOpen, onUnlock, quickUnlock, onQu
   }
 
   async function backup() {
+    if (warning === "damaged") throw new Error("部分条目无法读取，不能导出不完整的备份。请从已有备份恢复到新库。");
     if (warning) throw new Error("请先在主窗口核对条目并建立完整性校验，再导出备份。");
     const result = await call("backup", {});
-    if (result) setLastBackup(result.savedAt);
+    if (result) {
+      setLastBackup(result.savedAt);
+      setBackupDue(false);
+    }
     return result;
+  }
+
+  async function backupNow() {
+    const result = await backup();
+    if (result && !result.recorded) setError("加密备份已保存，但未能记录备份时间。");
+  }
+
+  async function snoozeBackup() {
+    const saved = await call("snoozeBackup", {});
+    setBackupDue(false);
+    if (!saved) setError("无法保存提醒设置，重启应用后可能再次提醒。");
   }
 
   function verifyBackup(password: string) {
@@ -248,11 +265,12 @@ function VaultScreen({ screen, call, onLock, onOpen, onUnlock, quickUnlock, onQu
     return Boolean(result);
   }
 
-  return <div className={warning ? "with-integrity-notice" : undefined}>
-    {warning && <IntegrityNotice warning={warning} onConfirm={async () => {
+  return <div className={warning || backupDue ? "with-notice" : undefined}>
+    {warning && <IntegrityNotice warning={warning} damagedCount={screen.entries ? screen.damagedCount : 0} onConfirm={async () => {
       if (!await call("confirmRecords", {})) throw new Error("无法保存校验信息，请重试。");
       setWarning(null);
     }} />}
+    {!warning && backupDue && <BackupReminder lastBackup={lastBackup} onBackup={backupNow} onSnooze={snoozeBackup} />}
     {entries && name ? (
       <Workspace {...themeControl} recordsReadOnly={!!warning}
         entries={entries} matches={query ? filtered : entries}

@@ -11,6 +11,8 @@ const DOMAIN: &str = "record-set/v1";
 pub enum IntegrityWarning {
     Missing,
     Mismatch,
+    /// 部分记录无法读取或认证。只能只读使用，不能通过重新建立校验来忽略。
+    Damaged,
 }
 
 impl EntryIndex {
@@ -68,8 +70,16 @@ impl Vault {
         self.warning
     }
 
+    /// 解锁时跳过的记录数量。无法得知这些记录的标题，也无法判断是否在回收站。
+    pub fn damaged_count(&self) -> usize {
+        self.damaged
+    }
+
     /// 用户明确核对后才可建立或替换校验。失败时保持原警告和只读状态。
     pub fn confirm_records(&mut self) -> Result<()> {
+        if self.damaged > 0 {
+            return Err(Error::Damaged);
+        }
         if self.warning.is_some() {
             let seal = self.entries.seal(&self.key, &self.header.vault_id)?;
             self.store.establish_seal(&seal)?;
@@ -79,10 +89,11 @@ impl Vault {
     }
 
     pub(super) fn require_verified(&self) -> Result<()> {
-        if self.warning.is_some() {
-            return Err(Error::Unverified);
+        match self.warning {
+            None => Ok(()),
+            Some(IntegrityWarning::Damaged) => Err(Error::Damaged),
+            Some(_) => Err(Error::Unverified),
         }
-        Ok(())
     }
 
     pub(super) fn seal_change(&self, id: &str, entry: Option<&CachedEntry>) -> Result<Vec<u8>> {

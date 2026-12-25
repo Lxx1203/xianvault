@@ -1,8 +1,9 @@
 import { useState } from "react";
 import type { Opened } from "./ipc";
 
-export function IntegrityNotice({ warning, onConfirm }: {
+export function IntegrityNotice({ warning, damagedCount, onConfirm }: {
   warning: NonNullable<Opened["integrityWarning"]>;
+  damagedCount: number;
   onConfirm: () => Promise<void>;
 }) {
   const [confirming, setConfirming] = useState(false);
@@ -19,6 +20,14 @@ export function IntegrityNotice({ warning, onConfirm }: {
       setBusy(false);
     }
   }
+
+  // 重新建立校验会永久忽略这些记录，因此不提供确认操作。
+  if (warning === "damaged") return <section className="integrity-notice" role="alert">
+    <div>
+      <strong>有 {damagedCount} 条记录无法读取，密码库已按只读方式打开。</strong>
+      <p>记录可能已损坏，或由更新版本的应用创建。其余条目仍可查看和复制，不能修改、导出或使用快捷搜索。请保留原库，在「设置 → 备份与恢复」中将可信备份恢复到新库。</p>
+    </div>
+  </section>;
 
   return <section className="integrity-notice" role="alert">
     <div>

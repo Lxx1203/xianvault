@@ -27,6 +27,8 @@ pub enum Error {
     InvalidVault,
     #[error("请先核对密码库条目并确认完整性，再修改条目或导出备份")]
     Unverified,
+    #[error("部分条目无法读取，当前密码库只能查看，请从备份恢复到新库")]
+    Damaged,
     #[error("设备授权已失效，请使用主密码重新授权")]
     InvalidDevice,
     #[error("备份损坏、版本不受支持或备份时的主密码错误")]
@@ -92,6 +94,7 @@ pub struct Vault {
     header_bytes: Arc<[u8]>,
     entries: EntryIndex,
     warning: Option<IntegrityWarning>,
+    damaged: usize,
 }
 
 fn validate_master(password: &str) -> Result<()> {
@@ -114,17 +117,23 @@ fn decrypt(key: &DataKey, vault_id: &str, id: &str, ciphertext: &[u8]) -> Result
     Ok(record)
 }
 
-fn index_records(snapshot: &Snapshot, key: &DataKey, header: &Header) -> Result<EntryIndex> {
+/// 返回通过逐条认证的记录和未通过的数量，由调用方决定是否接受部分结果。
+fn index_records(snapshot: &Snapshot, key: &DataKey, header: &Header) -> (EntryIndex, usize) {
     let mut entries = EntryIndex::default();
+    let mut damaged = 0;
     for (id, ciphertext) in &snapshot.records {
         if id.len() != 32
             || !id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
             || entries.active.contains_key(id)
             || entries.trash.contains_key(id)
         {
-            return Err(Error::InvalidVault);
+            damaged += 1;
+            continue;
         }
-        let record = decrypt(key, &header.vault_id, id, ciphertext)?;
+        let Ok(record) = decrypt(key, &header.vault_id, id, ciphertext) else {
+            damaged += 1;
+            continue;
+        };
         let target = if record.trashed {
             &mut entries.trash
         } else {
@@ -138,14 +147,17 @@ fn index_records(snapshot: &Snapshot, key: &DataKey, header: &Header) -> Result<
             },
         );
     }
-    Ok(entries)
+    (entries, damaged)
 }
 
 fn read_verified_backup(path: &Path, password: &str) -> Result<VerifiedBackup> {
     validate_master(password)?;
     let (snapshot, header, key) = backup::read(path, password)?;
-    // 验证和恢复复用同一套逐条检查，包括回收站中的记录。
-    let entries = index_records(&snapshot, &key, &header).map_err(|_| Error::InvalidBackup)?;
+    // 验证和恢复复用同一套逐条检查，包括回收站中的记录。备份不接受部分结果。
+    let (entries, damaged) = index_records(&snapshot, &key, &header);
+    if damaged > 0 {
+        return Err(Error::InvalidBackup);
+    }
     Ok(VerifiedBackup {
         snapshot,
         header,
@@ -187,6 +199,7 @@ impl Vault {
             header_bytes: snapshot.header.into(),
             entries,
             warning: None,
+            damaged: 0,
         })
     }
 
@@ -221,14 +234,21 @@ impl Vault {
         store: Store,
         unlock: impl FnOnce(&Header, &[u8]) -> Result<DataKey>,
     ) -> Result<Self> {
-        let (snapshot, seal) = store.snapshot_with_seal()?;
+        let (snapshot, seal, unreadable) = store.snapshot_with_seal()?;
         let header: Header =
             serde_json::from_slice(&snapshot.header).map_err(|_| Error::InvalidVault)?;
         let key = unlock(&header, &snapshot.header)?;
-        let entries = index_records(&snapshot, &key, &header)?;
-        let warning = entries.check_seal(&key, &header.vault_id, seal.as_deref());
+        // 数据密钥已通过认证，单条损坏不再阻止读取其余条目。
+        let (entries, damaged) = index_records(&snapshot, &key, &header);
+        let damaged = damaged + unreadable;
+        let warning = if damaged > 0 {
+            Some(IntegrityWarning::Damaged)
+        } else {
+            entries.check_seal(&key, &header.vault_id, seal.as_deref())
+        };
         Ok(Self {
             warning,
+            damaged,
             store,
             key,
             header,
@@ -309,6 +329,7 @@ impl Vault {
         let store = Store::create_with_seal(new_path, &snapshot, Some(&seal))?;
         Ok(Self {
             warning: None,
+            damaged: 0,
             store,
             key,
             header,

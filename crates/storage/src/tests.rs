@@ -31,7 +31,7 @@ fn writes_survive_reopen_and_invalid_updates_do_not_change_data() {
         Err(Error::TooLarge),
     );
     drop(store);
-    let (snapshot, seal) = Store::open(&path).unwrap().snapshot_with_seal().unwrap();
+    let (snapshot, seal, _) = Store::open(&path).unwrap().snapshot_with_seal().unwrap();
     assert_eq!(seal, Some(vec![3]));
     assert_eq!(snapshot.header, vec![5; 65]);
     assert_eq!(snapshot.records, vec![("id-2".into(), vec![4; 56])]);
@@ -53,7 +53,7 @@ fn seal_and_records_roll_back_together_on_any_write_failure() {
     assert_eq!(read_seal(&read).unwrap(), Some(vec![5]));
     assert_eq!(store.update("id-1", &[7], &[8]), Err(Error::Conflict));
     read.commit().unwrap();
-    let (snapshot, seal) = Store::open(&path).unwrap().snapshot_with_seal().unwrap();
+    let (snapshot, seal, _) = Store::open(&path).unwrap().snapshot_with_seal().unwrap();
     assert_eq!(snapshot.records, fixture().records);
     assert_eq!(seal, Some(vec![5]));
 }
@@ -155,10 +155,55 @@ fn interrupted_write_is_recovered_on_open() {
         .unwrap();
     assert!(child.status.success(), "{child:?}");
     assert!(dir.path().join("interrupted.sqlite-journal").exists());
-    let (snapshot, seal) = Store::open(&path).unwrap().snapshot_with_seal().unwrap();
+    let (snapshot, seal, _) = Store::open(&path).unwrap().snapshot_with_seal().unwrap();
     assert_eq!(seal, Some(vec![7; 72]));
     assert_eq!(snapshot.header, fixture().header);
     assert_eq!(snapshot.records, fixture().records);
+}
+
+#[test]
+fn unreadable_rows_are_counted_without_hiding_the_rest() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("damaged.sqlite");
+    let mut snapshot = fixture();
+    // 长密文跨多个溢出页，便于破坏其中的页链而不影响同一叶子页里的其他行。
+    snapshot.records.push(("id-2".into(), vec![0xa7; 20_000]));
+    snapshot.records.push(("id-3".into(), vec![4; 48]));
+    drop(Store::create_with_seal(&path, &snapshot, Some(&[5])).unwrap());
+    let healthy = [snapshot.records[0].clone(), snapshot.records[2].clone()];
+
+    let original = fs::read(&path).unwrap();
+    let raw = Connection::open(&path).unwrap();
+    for change in ["X''", "zeroblob(2 * 1024 * 1024)"] {
+        raw.execute(
+            &format!("UPDATE records SET ciphertext = {change} WHERE id = 'id-2'"),
+            [],
+        )
+        .unwrap();
+        let store = Store::open(&path).unwrap();
+        let (loaded, seal, unreadable) = store.snapshot_with_seal().unwrap();
+        assert_eq!(loaded.records, healthy);
+        assert_eq!((seal, unreadable), (Some(vec![5]), 1));
+        assert!(matches!(store.snapshot(), Err(Error::InvalidData)));
+    }
+    drop(raw);
+
+    let mut bytes = original;
+    let page = 4096;
+    let overflow = (0..bytes.len() / page)
+        .map(|n| n * page)
+        .find(|&start| bytes[start + 4..start + page].iter().all(|&b| b == 0xa7))
+        .unwrap();
+    bytes[overflow..overflow + 4].copy_from_slice(&u32::MAX.to_be_bytes());
+    fs::write(&path, bytes).unwrap();
+    let mut store = Store::open(&path).unwrap();
+    // 重复读取确认事务已正常结束，之后仍可修改主密码。
+    for _ in 0..2 {
+        let (loaded, _, unreadable) = store.snapshot_with_seal().unwrap();
+        assert_eq!(loaded.records, healthy);
+        assert_eq!(unreadable, 1);
+    }
+    store.replace_header(&[8; 64]).unwrap();
 }
 
 #[test]

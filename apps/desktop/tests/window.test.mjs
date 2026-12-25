@@ -42,7 +42,7 @@ const type = (selector, text) => act(async () => {
 const token = code => ({ code, period: 30, expiresAt: (Math.floor(Date.now() / 30_000) + 1) * 30 });
 
 async function mount(t, {
-  integrityWarning = null, confirmRecords,
+  integrityWarning = null, damagedCount = 0, backupDue = false, lastBackup = null, snooze, confirmRecords,
   available = false, enabled = false, pending, totp, backup, verifyBackup, purge, vaults = [vaultName],
   preferences = { theme: "light", idleMinutes: 5, clipboardSeconds: 30 }, configure, startup, shown,
 } = {}) {
@@ -81,6 +81,7 @@ async function mount(t, {
       case "touchIdStatus": return { available, enabled };
       case "disableTouchId": enabled = false; return true;
       case "backup": return backup();
+      case "snoozeBackup": return snooze();
       case "verifyBackup": return verifyBackup();
       case "restore": return { status: status(), entries: [], trashCount: 0, lastBackup: null };
       case "trash": return [...trash.values()];
@@ -116,7 +117,7 @@ async function mount(t, {
       case "unlock":
       case "unlockTouchId": {
         activeVault = args.request.name;
-        const result = { status: status(), ...list(), lastBackup: null, integrityWarning };
+        const result = { status: status(), ...list(), lastBackup, integrityWarning, damagedCount, backupDue };
         return pending ? pending.promise.then(() => result) : result;
       }
       default: assert.fail(action);
@@ -201,6 +202,69 @@ for (const integrityWarning of ["missing", "mismatch"]) {
     assert.equal(button("快捷搜索").disabled, false);
   });
 }
+
+test("部分记录损坏时只读打开其余条目，提示数量且不能忽略", async t => {
+  const { calls, copies } = await mount(t, { integrityWarning: "damaged", damagedCount: 2 });
+  await unlock();
+  assert.match(get(".integrity-notice").textContent, /有 2 条记录无法读取.*恢复到新库/);
+  assert.equal(get(".integrity-notice button"), null);
+  assert.equal(get(".backup-reminder"), null);
+  assert.match(get(".ws-detail").textContent, /personal/);
+  for (const action of ["新建", "编辑", "删除条目", "添加收藏", "快捷搜索"]) assert.ok(button(action).disabled);
+  await click(button("复制密码"));
+  assert.equal(copies.length, 1);
+  await click(button("设置"));
+  await click(button("备份与恢复"));
+  await click(button("导出加密备份"));
+  assert.match(get("dialog [role=alert]").textContent, /不能导出不完整的备份/);
+  assert.ok(!calls.includes("backup"));
+  assert.ok(button("恢复到新库"));
+});
+
+test("备份提醒在取消或失败后保留，成功导出或推迟后隐藏", async t => {
+  let result = () => false;
+  let saved = true;
+  const { calls } = await mount(t, {
+    backupDue: true, lastBackup: 1_700_000_000, backup: () => result(), snooze: () => saved,
+  });
+  await unlock();
+  const reminder = () => get(".backup-reminder");
+  assert.match(reminder().textContent, /2023\/11\/1[45]/);
+  assert.equal(button("新建").disabled, false);
+  await click(button("立即备份"));
+  assert.ok(reminder());
+  result = () => { throw "无法读写备份"; };
+  await click(button("立即备份"));
+  assert.match(get(".backup-reminder [role=alert]").textContent, /无法读写备份/);
+  result = () => ({ savedAt: 1_800_000_000, recorded: false });
+  await click(button("立即备份"));
+  assert.equal(reminder(), null);
+  assert.match(get(".app-alert").textContent, /未能记录/);
+
+  await click(button("锁定"));
+  await unlock();
+  await click(button("7 天后提醒"));
+  assert.equal(calls.at(-1), "snoozeBackup");
+  assert.equal(reminder(), null);
+  assert.equal(get(".app-alert"), null);
+
+  saved = false;
+  await click(button("锁定"));
+  await unlock();
+  await click(button("7 天后提醒"));
+  assert.equal(reminder(), null);
+  assert.match(get(".app-alert").textContent, /重启应用后可能再次提醒/);
+});
+
+test("从设置导出备份同样会关闭提醒，从未备份时说明没有记录", async t => {
+  await mount(t, { backupDue: true, backup: () => ({ savedAt: 1_800_000_000, recorded: true }) });
+  await unlock();
+  assert.match(get(".backup-reminder").textContent, /还没有这个密码库的备份记录/);
+  await click(button("设置"));
+  await click(button("备份与恢复"));
+  await click(button("导出加密备份"));
+  assert.equal(get(".backup-reminder"), null);
+});
 
 test("快捷解锁遇到完整性警告会停留在主窗口", async t => {
   const { opened } = await mount(t, { available: true, enabled: true, integrityWarning: "mismatch" });
